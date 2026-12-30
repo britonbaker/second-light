@@ -100,7 +100,7 @@ priv fn finger(mut s:[f32],mut pose:[f32],mut data:[f32],mut c:[f32],event:u32,x
 }
 
 // c[16] run, c[17] submit this frame, c[18] synchronous host operations,
-// c[19] dirty UI, c[32..48] quality, c[56..59] safe area, c[64..78] mixer.
+// c[19] dirty UI, c[32..50] quality, c[56..59] safe area, c[64..78] mixer.
 @export("projection_event")
 pub fn dispatchApi(mut s:[f32],mut pose:[f32],mut data:[f32],mut c:[f32],event:u32,a:f32,b:f32,id:u32,flags:u32,dt:f32,elapsed:f32,active:f32,pending:u32,cost:f32)->u32 {
     dispatch(mut s,mut pose,mut data,mut c,event,a,b,id,flags,dt,elapsed,active,pending,cost)

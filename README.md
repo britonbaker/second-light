@@ -1,5 +1,7 @@
 # Second Light
 
+**[Try the phone preview](https://britonbaker.github.io/second-light/phone/)** · Tap the lower-left status to see the frame rate and render resolution. On dense touchscreens the game starts sharper and adjusts the pixel count as GPU work completes. The original game stays at the link below.
+
 **[Play live](https://britonbaker.github.io/second-light/)** · [Downloads](https://github.com/britonbaker/second-light/releases/latest) · [Build guide](docs/Build.md) · [MIT license](LICENSE)
 
 A flashlight game written in [Blood](https://github.com/anomalyco/blood). One tabletop holds four worlds. Click to pin the moving colors to the cubes, then find a city in the snow. In the tiled room, listen for footsteps.

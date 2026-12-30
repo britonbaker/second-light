@@ -2,7 +2,7 @@ namespace projection
 
 // Fit a fixed area (quality side squared) to the viewer. Raster pressure
 // is bounded on ultrawide and retina screens without distorting geometry.
-// A 1440 x 810 target and a 1080 square have the same pixel budget.
+// A 2560 x 1440 target and a 1920 square have the same pixel budget.
 priv fn raster(mut c:[f32],mut g:[f32]) {
     let w=std.num.max(1.0,c[6])
     let h=std.num.max(1.0,c[7])
