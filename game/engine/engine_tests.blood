@@ -103,3 +103,84 @@ test "The longest weather list stays within the command buffer" {
     assert b[49]==2 && b[82]<=176 && b[83]==12800
     assert b[96]>>24==1 && b[b[82].to_u64()-1]>>24==6
 }
+
+test "Fast displays reach native pixels without changing the opening profile" {
+    let c:[f32;160]=[0.0;160]
+    let g:[f32;416]=[0.0;416]
+    for w in [1280.0f32,1920.0,2560.0,3840.0] {
+        c[6]=w;c[7]=w*0.5625;c[93]=1.0
+        assert configure(mut c,0,w,12,8,0)==1
+        assert c[35]==1080.0
+        raster(mut c,mut g)
+        for i in 0..240u32 {
+            if feedback(mut c,0.016,3.0,0)==2 {raster(mut c,mut g)}
+        }
+        assert c[91]==std.num.min(w,2560.0) && c[92]==std.num.min(w*0.5625,1440.0)
+        assert c[37]==2048.0
+    }
+}
+
+test "A standard density phone preserves its original sample profiles" {
+    let c:[f32;160]=[0.0;160]
+    c[6]=390.0;c[7]=844.0;c[93]=2.0
+    assert configure(mut c,1,390.0,8,8,0)==1
+    for i in 0..360u32 {assert feedback(mut c,0.016,9.0,0)==1}
+    assert c[35]==720.0
+    for i in 0..200u32 {let _=feedback(mut c,0.016,3.0,0)}
+    assert c[35]==1080.0 && c[37]==1536.0
+    for i in 0..38u32 {let _=feedback(mut c,0.033,31.0,3)}
+    assert c[35]==900.0
+    for i in 0..165u32 {let _=feedback(mut c,0.016,3.0,0)}
+    assert c[35]==900.0
+    assert configure(mut c,1,390.0,4,8,0)==1
+    for i in 0..400u32 {let _=feedback(mut c,0.016,2.0,0)}
+    assert c[35]==540.0 && c[36]==1.0
+}
+
+test "Dense phones reach native pixels with enough measured headroom" {
+    let c:[f32;160]=[0.0;160]
+    let g:[f32;416]=[0.0;416]
+    for cores in [4u32,6u32] {
+        c[6]=393.0;c[7]=852.0;c[93]=3.0
+        assert configure(mut c,1,393.0,cores,0,0)==1
+        assert c[36]==1.0 && c[46]==0.0
+        raster(mut c,mut g)
+        assert c[91]==(if cores==4 {611.0} else {734.0})
+        for i in 0..210u32 {assert feedback(mut c,0.016,9.0,0)==1}
+        for i in 0..240u32 {let _=feedback(mut c,0.016,7.0,0)}
+        assert c[35]==1440.0 && c[37]==1536.0
+        for i in 0..120u32 {let _=feedback(mut c,0.033,4.0,0)}
+        raster(mut c,mut g)
+        assert c[91]==1179.0 && c[92]==2556.0 && c[36]==1.0
+        c[6]=852.0;c[7]=393.0
+        raster(mut c,mut g)
+        assert c[91]==2556.0 && c[92]==1179.0
+        for i in 0..96u32 {assert feedback(mut c,0.033,16.0,0)==1}
+        for i in 0..300u32 {
+            let _=feedback(mut c,0.033,31.0,3)
+            if c[35]==648.0 {break}
+        }
+        assert c[35]==648.0 && c[48]==0.0 && c[46]==0.0
+        let low=c[35]
+        for i in 0..150u32 {let _=feedback(mut c,0.016,3.0,0)}
+        assert c[35]==low
+        for i in 0..200u32 {let _=feedback(mut c,0.016,3.0,0)}
+        assert c[35]>low && c[36]==1.0
+    }
+}
+
+test "Tiny and locked profiles remain independent of high pixel density" {
+    let c:[f32;160]=[0.0;160]
+    let g:[f32;416]=[0.0;416]
+    c[6]=393.0;c[7]=852.0;c[93]=3.0
+    assert configure(mut c,1,393.0,8,2,0)==1
+    for i in 0..480u32 {assert feedback(mut c,0.016,2.0,0)==1}
+    assert c[35]==540.0 && c[36]==1.0
+    assert configure(mut c,1,393.0,6,0,0)==1
+    c[6]=320.0;c[7]=640.0
+    for i in 0..480u32 {let _=feedback(mut c,0.016,2.0,0)}
+    raster(mut c,mut g)
+    assert c[91]==960.0 && c[92]==1920.0 && c[35]==1440.0
+    assert configure(mut c,1,393.0,4,0,6)==1
+    assert c[35]==1080.0 && c[36]==4.0 && c[37]==2048.0 && c[50]==0.0
+}

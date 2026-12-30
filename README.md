@@ -8,6 +8,8 @@ A flashlight game written in [Blood](https://github.com/anomalyco/blood). One ta
 
 **Move the mouse or drag** to aim. **Click, tap or press Enter** to switch every light at once. Press **R** to replay the 20-second camera move. Turn on sound and point at the left cube to see who runs past.
 
+Tap **Auto** or **Manual** in the lower left to see the frame rate and render resolution. The game adjusts resolution as you play to keep motion smooth.
+
 The live game uses WebGPU. If it’s unavailable, you can watch the film instead. There’s also a [ChatGPT Sites mirror](https://second-light.britonbaker.chatgpt.site/) and a native Windows build in [Downloads](https://github.com/britonbaker/second-light/releases/latest).
 
 ## Build
