@@ -1,0 +1,63 @@
+namespace projection
+fn snowRanges(mut slots:[u32],data:[f32]) {
+    let perTile:u64=16*16*6
+    // Match common.cone with the tile sphere added at the far end. The
+    // longer inspection beam used to outlive its last snow tile.
+    let inspection=data[91]>0.5
+    let cosine=if inspection {data[59]-0.16*(1.0-data[59])} else {data[59]-0.005}
+    let far=if inspection {11.68f32} else {8.08f32}
+    let sine=(1.0-cosine*cosine).sqrt()
+    let radius:f32=0.67
+    let y:f32=0.035-data[53]
+    let start=5*40*40*6u64
+    for row in 0..14u64 {
+        let left:u64=14
+        let right:u64=0
+        let z:f32=(row.to_f32()+0.5)*(12.8/14.0)-6.4-data[54]
+        for col in 0..14u64 {
+            let x:f32=(col.to_f32()+0.5)*(12.8/14.0)-6.4-data[52]
+            let along=x*data[56]+y*data[57]+z*data[58]
+            let dd=x*x+y*y+z*z
+            let side=radius+std.num.max(0.0,along)*sine
+            if data[51]>=0.0 && (along< -radius || dd>far*far || (dd-along*along)*cosine*cosine>side*side) {continue}
+            if col<left {left=col}
+            right=col+1
+        }
+        if left<right {
+            let offset=start+(14*row+left)*perTile
+            let i=51+2*slots[50].to_u64()
+            slots[i]=offset.to_u32()
+            slots[i+1]=((right-left)*perTile).to_u32()
+            slots[50]+=1
+        }
+    }
+}
+
+fn shadowChanged(mut key:[u32],data:[f32])->bool {
+    if data[55]<=0.0 {return false}
+    // The tumbling block moves in the vertex shader, even with a still lamp.
+    // Once manual play has settled, the eye and the room can stay
+    // still for minutes. Only the tumbling block and cord use this clock.
+    let pose=if data[51]<0.0 {data[83].to_bits()} else {0u32}
+    if key[89]!=pose {key[89]=pose;key[48]=0}
+    if key[48]==2 {return true}
+    let ring=if data[60]==2.0 {2u32} else {1u32}
+    if key[88]!=ring {key[88]=ring;key[48]=0}
+    // Slide direction is fixed. Its location, power and the rig below
+    // completely determine both light-space depth views.
+    for j in 0..4u64 {
+        let bits=data[392+j].to_bits()
+        if key[90+j]!=bits {key[90+j]=bits;key[48]=0}
+    }
+    let changed=key[48]==0
+    let starts:[u64;3]=[16,if data[51]<0.0 {120u64} else {104u64},104+7*16]
+    for j in 0..3u64 {
+        for i in 0..16u64 {
+            let k=j*16+i
+            let bits=data[starts[j]+i].to_bits()
+            if key[k]!=bits {changed=true;key[k]=bits}
+        }
+    }
+    key[48]=1
+    changed
+}

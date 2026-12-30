@@ -1,0 +1,167 @@
+namespace shade
+
+// Both worlds use the same pixel position and depth. Test chart gradients before divergent branches.
+fn fragment(g: Frame, v: Vary) -> V4 {
+    if g.u.eye.w < 0.0 {
+        return tabletop_surface(g, v)
+    }
+    let p: V3 = v.pos
+    let n: V3 = normalize3(v.normal)
+    let delta: V3 = sub3(xyz4(g.u.eye), p)
+    let sight: V3 = normalize3(delta)
+    let depth: f32 = length3(delta)
+    let which: u32 = u_from_f(g.u.options.x + 0.5)
+    // Only the chart coordinates change at the first switch. Evaluate
+    // gradients before wrapping so a seam cannot blur a row of cells.
+    let st: V2 = splat2(0.0)
+    let footprint: f32 = 0.0
+    if which == 1u32 || which == 7u32 {
+        if which == 1u32 {
+            st = slide_uv(g, p)
+        } else if v.kind == 1u32 {
+            st = registered_face(g, p, n, i_from_f(round_f(v.uv.z)))
+        } else if v.kind == 2u32 {
+            st = mul2(xy4(v.uv), v2(2.0, 0.5))
+        } else {
+            st = add2f(mul2f(xz3(p), 0.435), 0.5)
+        }
+        footprint = clamp(log2_f(max_f(length2(grad_x(g, st)), length2(grad_y(g, st))) * 2048.0) - 0.5,
+            0.0, 4.0)
+        if which == 7u32 {
+            st = fract2(st)
+        }
+    }
+    if v.kind >= 4u32 && v.kind < 10u32 {
+        return join3f(flashlight(g, v, n, sight), depth)
+    }
+    let light: V3 = sub3(xyz4(g.u.lamp), p)
+    let l: V3 = normalize3(light)
+    let nl: f32 = sat(dot3(n, l))
+    let m: f32 = cone(g, p)
+    if v.kind >= 10u32 && (m < 0.002 || which != 2u32) {
+        return killed()
+    }
+    let ao0: f32 = ao(g, p, n)
+    let grit: f32 = hash2(floor2(mul2f(v2(p.x + p.y, p.z + p.y), 460.0)))
+    let tint: V3 = v3(0.54, 0.69, 0.93)
+    let matte: f32 = 0.88 + 0.15 * grit
+    let rim: f32 = sat(dot3(n, normalize3(v3(-0.74, 0.39, -0.46))))
+    let top: f32 = sat(dot3(n, normalize3(v3(0.3, 0.9, 0.4))))
+    let base: V3 = mul3f(add3(mul3f(tint, 0.014 + 0.052 * top + 0.142 * rim), v3(0.016, 0.012, 0.012)), ao0)
+    let gloss: V3 = filament(p, n, sight, 0.44)
+    let idle: V3 = add3(mul3f(mul3(base, xyz4(v.color)), matte), mul3f(gloss, 0.095))
+    let sheen: f32 = pow_f(1.0 - sat(dot3(n, sight)), 4.0)
+    let edge: f32 = pow_f(sat(dot3(n, normalize3(v3(-0.89, 0.41, -0.44)))), 3.0)
+    idle = add3(idle, add3f(mul3f(mul3f(v3(0.14, 0.20, 0.24), 0.06 + edge), sheen), 0.016 * sheen))
+    if v.kind == 2u32 {
+        idle = add3(mul3f(idle, 0.78), mul3f(gloss, 0.55))
+    }
+    if v.kind == 0u32 {
+        let d: V2 = abs2(sub2f(fract2(add2(div2f(xz3(p), 0.435), v2(0.256, 0.56))), 0.5))
+        let grid: f32 = smooth(0.496, 0.5, max_f(d.x, d.y))
+        idle = add3(idle, mul3f(v3(0.0028, 0.004, 0.0055), grid))
+        idle = mul3f(idle, 0.78 + 0.15 * noise2(mul2f(xz3(p), 6.7)))
+        idle = mul3f(idle, 1.0 - smooth(4.3, 13.25, length2(xz3(p))))
+    }
+    let c: f32 = angular(g, p)
+    let air: f32 = smooth(g.u.axis.w - 0.042, g.u.axis.w + 0.013, c) * g.u.lamp.w * (1.0 - smooth(5.65,
+        7.0, length3(light)))
+    if inspection_lamp(g) {
+        let radius: f32 = (1.0 - c) / (1.0 - g.u.axis.w)
+        let bounce: f32 = 0.0062 * g.u.lamp.w * exp_f(-max_f(radius - 0.45, 0.0) * 0.52) * (1.0 - smooth(14.0, 29.0, length3(light)))
+        idle = add3(idle, mul3f(v3(1.0, 0.744, 0.48), bounce * ao0 * (nl + 0.42)))
+        air = (1.0 - smooth(0.85, 1.88, radius)) * g.u.lamp.w * (1.0 - smooth(9.5, 11.0, length3(light)))
+    }
+    // A steady contact patch beneath the low, trailing body.
+    // Keep it on the floor inside the same finite cone as the actor.
+    if which == 4u32 && v.kind == 0u32 && p.z < -4.7 && box(g.u.box_center, 2).w < -4.7 {
+        let root: V3 = xyz4(column(model(g.u.model, 2), 3))
+        let trail: f32 = select(-0.53, 0.53, column(model(g.u.model, 2), 2).x > 0.0)
+        let offset: V2 = add2(sub2(xz3(p), xz3(root)), v2(trail, 0.0))
+        let q: V2 = div2f(mul2(offset, v2(1.0, 1.31)), 0.735)
+        let rr: f32 = dot2(q, q)
+        let contact: f32 = (1.0 - smooth(0.0, 1.75, rr)) * 0.86
+        let rim: f32 = (c - g.u.axis.w) / (1.0 - g.u.axis.w)
+        let reach: f32 = 1.0 - smooth(13.25, 17.64, length3(light))
+        let strength: f32 = g.u.lamp.w * box(g.u.box_center, 3).w * smooth(0.30, 0.50, rim)
+        idle = mul3f(idle, 1.0 - contact * strength * reach)
+    }
+    if air < 0.001 {
+        return join3f(idle, depth)
+    }
+    let shadow_term: f32 = visibility(g, p, n)
+    let reveal: f32 = m * shadow_term
+    if which == 2u32 && v.kind == 2u32 && reveal > 0.29 {
+        return killed()
+    }
+    if v.kind >= 10u32 {
+        if reveal < 0.06 {
+            return killed()
+        }
+        if v.kind == 12u32 {
+            let crystal: V3 = mul3f(frost(g, p, n, sight, l, v.uv.w, v.uv.z < 4.5),
+                1.0 - 0.78 * smooth(5.2, 7.1, length3(light)) * select(1.0, 0.09, inspection_lamp(g)))
+            return join3f(mix3(idle, mul3f(crystal, 0.49 + 0.51 * ao0), reveal), depth)
+        }
+        let part: V3 = mul3f(xyz4(v.color), v.color.w)
+        if v.kind == 10u32 {
+            part = district_detail(g, v, n, sight, nl, g.u.options.w == 1.0)
+        }
+        if v.kind == 14u32 {
+            part = room_glass(v, n, sight)
+        }
+        return join3f(mix3(idle, part, reveal), depth)
+    }
+    let broad: f32 = air * shadow_term * select(1.0, 0.19, which == 2u32)
+    let fall: f32 = (0.75 + 0.43 * smooth(g.u.axis.w, 0.997, c)) * clamp(15.0 / (1.0 + dot3(light, light)),
+        0.54, 1.66)
+    if inspection_lamp(g) {
+        let rr: f32 = max_f(0.0, (1.0 - c) / (1.0 - g.u.axis.w))
+        let beam: f32 = 0.41 + 0.25 * (1.0 - smooth(0.11, 0.77, rr)) + 0.40 * exp_f(-rr * 4.7) + 0.098 * exp_f(-abs_f(rr - 0.82) * 17.0)
+        let inner: f32 = 0.057 * exp_f(-abs_f(rr - 0.718) * 23.5)
+        let rim_optic: f32 = 0.084 * exp_f(-abs_f(rr - 0.904) * 51.5)
+        fall = (beam + inner + rim_optic) * clamp(1.62 - 0.059 * length3(light), 0.63, 1.49)
+    }
+    let live: V3 = splat3(0.0)
+    if which == 1u32 || which == 7u32 {
+        let albedo: V3 = xyz4(sample_lod(g.atlas, st, footprint))
+        let h: V3 = normalize3(add3(l, sight))
+        let spec: f32 = pow_f(sat(dot3(h, n)), 48.0) * 0.114
+        live = mul3f(mul3f(add3f(mul3f(albedo, 0.18 + 1.22 * nl), spec), fall), 0.94 + 0.085 * grit)
+        if v.kind == 2u32 {
+            live = add3(live, mul3f(gloss, 1.12))
+        }
+    } else if which == 2u32 {
+        if v.kind == 0u32 {
+            live = roads(g, p)
+        }
+        if v.kind == 1u32 {
+            let building_id: i32 = i_from_f(round_f(v.uv.z))
+            if building_id < 5 {
+                live = city(g, p, n, sight, building_id)
+            } else {
+                live = v3(0.045, 0.047, 0.052)
+            }
+        }
+        if v.kind == 2u32 {
+            live = add3(mul3f(v3(0.18, 0.067, 0.028), 0.28 + 0.95 * nl), mul3f(gloss, 0.55))
+            live = add3(live, mul3f(v3(0.55, 0.11, 0.007), pow_f(sat(cos_f(v.uv.y * 12.56)), 5.0)))
+        }
+        if g.u.options.w == 1.0 && v.kind == 2u32 {
+            live = mix3(live, v3(0.27, 0.43, 0.69), smooth(0.50, 0.86, n.y) * 0.9)
+        }
+        live = add3(live, mul3f(mul3f(v3(0.006, 0.009, 0.010), nl), fall))
+    } else if which == 4u32 {
+        live = mul3(trace_film(g, v, sight, n, l, fall), v3(1.0, 0.924, 0.79))
+    } else {
+        live = wet_film(g, v, sight, n, l, fall)
+    }
+    let color: V3 = mix3(idle, add3(mul3f(live, 0.59 + 0.41 * ao0), mulf3(0.074, gloss)), reveal)
+    color = add3(color, mul3f(mul3f(mul3f(v3(0.056, 0.055, 0.051), max_f(0.0, broad - reveal * 0.88)),
+        0.17 + nl), fall))
+    if v.kind == 0u32 {
+        color = add3(color, mul3f(mul3f(glossy_floor(g, p, sight, which), m), select(1.0,
+            3.4 * shadow_term, g.u.options.w == 2.0)))
+    }
+    return join3f(color, depth)
+}

@@ -1,0 +1,55 @@
+namespace cover
+
+// The movie recorder resolves NV12 at the physical attachment size.
+// Reconstruct display RGB from studio-range BT.709 before JPEG's own
+// full-range conversion. The centres of chroma samples fall between luma
+// samples. Keep the coloured outlines of the chart on the right pixels.
+const W:u64=1280
+const H:u64=720
+@inline priv fn byteValue(x:f32)->u8 {
+    std.num.clamp(x+0.5,0.0,255.0).to_u8()
+}
+@inline priv fn chroma(nv:[u8],x:u64,y:u64,slot:u64)->f32 {
+    let u=x/2;let v=y/2
+    let a=if x%2==0 {if u==0 {0u64} else {u-1}} else {std.num.min(W/2-1,u+1)}
+    let b=if y%2==0 {if v==0 {0u64} else {v-1}} else {std.num.min(H/2-1,v+1)}
+    let p=W*H+slot
+    let near=3.0*nv[p+v*W+2*u].to_f32()+nv[p+v*W+2*a].to_f32()
+    let far=3.0*nv[p+b*W+2*u].to_f32()+nv[p+b*W+2*a].to_f32()
+    (3.0*near+far)*0.0625-128.0
+}
+@inline priv fn rgb(luma:f32,u:f32,v:f32)->[u8;3] {
+    let y=(luma-16.0)*(255.0/219.0)
+    [byteValue(y+1.792741*v),byteValue(y-0.213249*u-0.532909*v),byteValue(y+2.112402*u)]
+}
+priv fn convert(nv:[u8])->Vec<u8> {
+    let raw:Vec<u8>=Vec.with_capacity(W*H*4)
+    if nv.len()!=W*H*3/2 {return raw}
+    for y in 0..H {
+        for x in 0..W {
+            let c=rgb(nv[y*W+x].to_f32(),chroma(nv,x,y,0),chroma(nv,x,y,1))
+            raw.push(c[0]);raw.push(c[1]);raw.push(c[2]);raw.push(255)
+        }
+    }
+    raw
+}
+pub fn main()->u8 needs {std.sys.Fs,std.sys.Stdio} fails {std.sys.IoError} {
+    let nv=std.sys.Fs.read("out/verify-6-24.nv12")?
+    let rgba=convert(nv)
+    if rgba.len()!=W*H*4 {return 11}
+    let cover=image.Image{w:W.to_u32(),h:H.to_u32(),pixels:rgba}
+    let .Ok(bytes)=try image.jpeg_encode_420(cover,89) else {return 12}
+    let .Ok(decoded)=try image.jpeg_decode(bytes,image.Caps.default(),8) else {return 13}
+    if decoded.w!=W.to_u32() || decoded.h!=H.to_u32() {return 14}
+    std.sys.Fs.write_atomic("out/poster.jpg",bytes)?
+    std.sys.Stdio.write_out("Cover frame 24, ${decoded.w} x ${decoded.h}, ${bytes.len()} bytes\n")?
+    0
+}
+
+test "BT.709 black, white and red primary" {
+    let dark=rgb(16.0,0.0,0.0);let light=rgb(235.0,0.0,0.0)
+    for k in 0..3u64 {assert dark[k]==0 && light[k]==255}
+    let red=rgb(63.0,-26.0,112.0)
+    assert red[0]>=254 && red[1]<=1 && red[2]<=1
+    assert convert(b"short").len()==0
+}

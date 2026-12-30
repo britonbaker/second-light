@@ -1,0 +1,120 @@
+namespace webship
+
+// Generate the browser's static and fallback layout from the same metrics
+// as the full-screen control strip. Gameplay positions still come from
+// the player's safe-area and pointer calculations at runtime.
+@derive(Copy)
+priv struct Layout {hit:u32,inset:u32,label:u32}
+priv const DESKTOP:Layout=Layout{hit:44,inset:22,label:13}
+priv const PHONE:Layout=Layout{hit:40,inset:10,label:12}
+priv const GOLD:str="#ffcf80"
+priv const SCREEN:str="#080b0f"
+priv const LIVE:str="#player[data-state=live]"
+priv const FALLBACK:str="#player:not([data-state=live])"
+
+priv fn appendText(mut out:Vec<u8>,s:str) {
+    out.push_bytes(std.bytes.of_str(s))
+}
+priv fn rule(mut sheet:Vec<u8>,selector:str,values:str) {
+    appendText(mut sheet,selector);sheet.push(123)
+    appendText(mut sheet,values);sheet.push(125)
+}
+priv fn fontRule(mut sheet:Vec<u8>,family:str,data:str) {
+    rule(mut sheet,"@font-face","font-family:$family;src:url(data:font/ttf;base64,$data) format('truetype');font-display:swap")
+}
+priv fn safe(side:str)->str {"env(safe-area-inset-$side,0px)"}
+priv fn inset(side:str)->str {"calc(var(--inset) + ${safe(side)})"}
+
+priv fn stageCss(mut sheet:Vec<u8>,desk:Layout) {
+    rule(mut sheet,"*","box-sizing:border-box")
+    rule(mut sheet,"html,body","width:100%;height:100%;margin:0;padding:0;overflow:hidden;overscroll-behavior:none;background:$SCREEN;color-scheme:dark")
+    rule(mut sheet,"[hidden]","display:none!important")
+    rule(mut sheet,"#screen","position:fixed;inset:0;display:block;width:100%;height:100%;height:100dvh;background:$SCREEN;overflow:hidden")
+    rule(mut sheet,"#screen:fullscreen","height:100%;width:100%")
+    rule(mut sheet,"#player","--gold:$GOLD;--white:#f3eee4;--muted:#cfdae0;--inset:${desk.inset}px;--hit:${desk.hit}px;position:relative;color:var(--white);font:14px/1.4 -apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent;isolation:isolate")
+    rule(mut sheet,LIVE,"touch-action:none;-webkit-touch-callout:none")
+    let edges:Vec<u8>=Vec.new()
+    for side in ["top","right","bottom","left"] {
+        edges.push(32);appendText(mut edges,safe(side))
+    }
+    rule(mut sheet,"#safe","position:absolute;visibility:hidden;pointer-events:none;inset:${std.text.from_utf8_lossy(edges)}")
+    rule(mut sheet,"#player,#stage","inset:0;width:100%;height:100%")
+    rule(mut sheet,"#stage","position:absolute;overflow:hidden;background:#0c1115")
+    rule(mut sheet,"#stage>img,canvas,video","position:absolute;inset:0;width:100%;height:100%;display:block")
+    rule(mut sheet,"#still","pointer-events:none;object-fit:cover;filter:brightness(.67)")
+    rule(mut sheet,"#film","object-fit:contain;background:$SCREEN")
+    rule(mut sheet,"@media(max-aspect-ratio:3/5),(min-aspect-ratio:8/5)","#film{object-fit:cover}")
+    rule(mut sheet,"canvas","cursor:crosshair;outline-offset:-3px")
+    rule(mut sheet,"canvas:active","cursor:grabbing")
+    rule(mut sheet,"#panel","position:absolute;inset:0;pointer-events:none")
+    rule(mut sheet,"$LIVE #panel","background:linear-gradient(to bottom,#05070955,transparent 16%,transparent 83%,#05070966)")
+    rule(mut sheet,"$LIVE #panel:has(>div[hidden])","background:none")
+    // Clear the desktop frame after the opening hint. A focused control,
+    // the meter, the help panel or a live aim always brings it back.
+    rule(mut sheet,"@keyframes settle","from{opacity:1}to{opacity:0}")
+    rule(mut sheet,"@media(hover:hover) and (pointer:fine) and (prefers-reduced-motion:no-preference)","$LIVE #panel:has(#status[data-film]):not(:hover):not(:focus-within){animation:settle .55s ease 2.1s forwards}")
+}
+priv fn hudCss(mut sheet:Vec<u8>,desk:Layout) {
+    rule(mut sheet,"button,#hint,h1,.meter","display:flex;align-items:center;position:absolute")
+    rule(mut sheet,"button","font:inherit;background:none;cursor:pointer;border:none;color:inherit;padding:0;pointer-events:auto;justify-content:center;touch-action:manipulation")
+    rule(mut sheet,"button:focus-visible,canvas:focus-visible","outline:2px solid var(--gold);outline-offset:-2px")
+    rule(mut sheet,"#player[data-pointer] canvas","outline:none")
+    rule(mut sheet,"button:active","transform:scale(.94)")
+    rule(mut sheet,"button:disabled","cursor:progress")
+    rule(mut sheet,"svg","display:block;flex-shrink:0;width:20px;height:20px;stroke:currentColor;stroke-width:1.75;fill:none;stroke-linecap:round;stroke-linejoin:round")
+    let top=inset("top");let left=inset("left");let bottom=inset("bottom")
+    rule(mut sheet,"#player h1","height:var(--hit);top:$top;left:$left;color:#eeeee9dd;font:normal 15px/1 Foundry,monospace;letter-spacing:2.3px;gap:9px;margin:0")
+    rule(mut sheet,"#player h1 svg","width:23px;height:24px;color:var(--gold);stroke-width:2")
+    rule(mut sheet,".meter","font:normal 12px/1 Gauge,monospace;letter-spacing:1.4px;gap:8px;color:#e7e8e4c5;justify-content:flex-start;white-space:nowrap;text-transform:uppercase")
+    rule(mut sheet,".meter::before","content:'';width:5px;height:5px;border-radius:50%;background:currentColor")
+    rule(mut sheet,"$LIVE .meter::before","background:var(--gold);box-shadow:0 0 10px #fcb54570")
+    rule(mut sheet,".meter.side","justify-content:center;font-size:11px;letter-spacing:0;line-height:1.36")
+    rule(mut sheet,".meter.side[aria-pressed=true]::before","display:none")
+    rule(mut sheet,".meter.float","color:#fff;text-shadow:0 1px 4px #000")
+    rule(mut sheet,".icon","border-radius:50%;color:#f1f3f4be")
+    rule(mut sheet,".icon svg,.play svg","width:18px;height:18px")
+    rule(mut sheet,"#hint","color:var(--muted);text-align:center;justify-content:center;font-size:14px;line-height:1.36")
+    rule(mut sheet,"$LIVE #hint","left:50%;transform:translateX(-50%);white-space:nowrap;bottom:$bottom;height:40px;max-width:calc(100% - 144px);text-align:right;color:#e3e6e8bb;font-size:${desk.label}px;letter-spacing:.15px")
+    rule(mut sheet,"#help","position:absolute;padding:16px;border:1px solid #ffffff18;border-radius:14px;background:#12171bf7;box-shadow:0 16px 60px #0009;pointer-events:auto;text-align:left;letter-spacing:0")
+    rule(mut sheet,"#help h2","margin:0;font-size:16px;font-weight:520;line-height:24px")
+    rule(mut sheet,"#help p","margin:9px 0 0;color:#c5cbce;line-height:1.5;font-size:13px")
+    rule(mut sheet,"#help b","font-weight:500;color:var(--gold)")
+    rule(mut sheet,".pick","border:1px solid #fff3;border-radius:8px;font-size:13px")
+    rule(mut sheet,".pick[aria-pressed=true]","border-color:var(--gold);color:var(--gold)")
+}
+priv fn backupCss(mut sheet:Vec<u8>) {
+    rule(mut sheet,".play","border-radius:32px;background:var(--gold);color:#171818;box-shadow:0 4px 28px #0004;font-size:15px;font-weight:625;gap:10px")
+    rule(mut sheet,".play:focus-visible","outline-color:#171818;outline-offset:-5px")
+    rule(mut sheet,".play svg","stroke-width:1.4")
+    rule(mut sheet,".play small","font:13px/1 Gauge,monospace;opacity:.7;letter-spacing:.45px")
+    rule(mut sheet,".play:disabled","background:#22292de6;color:var(--white)")
+    rule(mut sheet,"$FALLBACK .play","height:46px;min-width:138px;left:50%;top:50%;bottom:auto;transform:translate(-50%,-50%)")
+    rule(mut sheet,"$FALLBACK .meter","top:var(--inset);right:var(--inset);height:var(--hit)")
+    let low=safe("bottom")
+    rule(mut sheet,"$FALLBACK #hint","height:46px;bottom:calc(58px + $low);left:0;right:0")
+    rule(mut sheet,"#player[data-state=boot] #entry,#recording,#vertical,[data-unavailable] #panel","display:none")
+    let link="position:absolute;display:flex;align-items:center;justify-content:center;text-decoration:none;z-index:2"
+    rule(mut sheet,"[data-unavailable] #recording",link)
+    // A static link works with scripting and Wasm turned off. During an
+    // actual playback failure the player reuses #recording for either URL.
+    rule(mut sheet,"@media(max-aspect-ratio:5/6)","[data-unavailable] #player[data-state=boot] #recording{display:none}[data-unavailable] #player[data-state=boot] #vertical{$link}")
+}
+priv fn handheldCss(mut sheet:Vec<u8>,compact:Layout) {
+    rule(mut sheet,"@media(hover:hover)",".icon:hover,.pick:hover{background:#252b30}.icon:hover,.meter:hover{color:#fff}.play:enabled:hover{background:#ffdaa0}")
+    rule(mut sheet,"@media(max-width:540px),(max-height:610px)",".play{font-size:14px}#hint{font-size:13px}")
+    rule(mut sheet,"@media(max-width:559px),(max-height:419px)","#player{--inset:${compact.inset}px}$LIVE #hint{font-size:${compact.label}px}")
+    rule(mut sheet,"@media(max-width:559px)","#player{--hit:${compact.hit}px}")
+    let insetLeft=safe("left")
+    let gap=2*compact.hit+8
+    rule(mut sheet,"@media(max-width:550px)","$LIVE #hint{left:calc(${gap}px + var(--inset) + $insetLeft);right:auto;transform:none}#player .meter[aria-pressed=true] ~ #hint{display:none}")
+    rule(mut sheet,"@media(max-width:437px)","#player h1{display:none}")
+    rule(mut sheet,"@media(max-width:320px)","$LIVE #hint{display:none}")
+}
+
+priv fn appearance(mut doc:Vec<u8>,gauge:str,foundry:str) {
+    appendText(mut doc,"<style>")
+    fontRule(mut doc,"Gauge",gauge);fontRule(mut doc,"Foundry",foundry)
+    stageCss(mut doc,DESKTOP);hudCss(mut doc,DESKTOP)
+    backupCss(mut doc);handheldCss(mut doc,PHONE)
+    appendText(mut doc,"</style>\n")
+}

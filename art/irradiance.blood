@@ -1,0 +1,169 @@
+namespace bake
+
+// 8 m of tabletop at 96 texels per metre. Reuse the three spare channels
+// of the grip texture. The red (wear) channel remains exactly as authored.
+// G is the view of the winter sky. B and A store warm and cool pools from
+// the static emitters. Moving traffic and the wheel are evaluated live.
+const FIELD:u64=768
+const DENSITY:f32=96.0
+const LEFT:f32=430.08
+const NORTH:f32=460.8
+struct Survey {
+    height:Vec<f32>
+    deck:Vec<f32>
+    heat:Vec<f32>
+    ice:Vec<f32>
+}
+fn fieldEdge(x:f32)->u64 {std.num.clamp(x,0.0,768.0).to_u64()}
+fn planeMap(x:f32,z:f32)->[f32;2] {[x*DENSITY+LEFT,z*DENSITY+NORTH]}
+fn mapBounds(x:f32,z:f32,r:f32)->[u64;4] {
+    let xy=planeMap(x,z)
+    let d=r*DENSITY
+    [fieldEdge(xy[0]-d),fieldEdge(xy[1]-d),fieldEdge(xy[0]+d+1.0),fieldEdge(xy[1]+d+1.0)]
+}
+fn measureBlock(mut map:Survey,block:[f64;5]) {
+    let b=planeMap(block[0].to_f32(),block[1].to_f32())
+    let w=0.5*DENSITY*block[2].to_f32()
+    let d=0.5*DENSITY*block[4].to_f32()
+    for j in fieldEdge(b[1]-d+0.5)..fieldEdge(b[1]+d+0.5) {
+        for i in fieldEdge(b[0]-w+0.5)..fieldEdge(b[0]+w+0.5) {
+            map.deck[j*FIELD+i]=block[3].to_f32()
+            map.height[j*FIELD+i]=block[3].to_f32()
+        }
+    }
+}
+fn planTriangle(mut map:Survey,v:[f32],a:u64,b:u64,c:u64) {
+    if v[a+7]!=0.0 || v[a+3]<10.0 || v[a+1]< -0.001 {return}
+    let ax=v[a]*DENSITY+LEFT;let az=v[a+2]*DENSITY+NORTH
+    let bx=v[b]*DENSITY+LEFT;let bz=v[b+2]*DENSITY+NORTH
+    let cx=v[c]*DENSITY+LEFT;let cz=v[c+2]*DENSITY+NORTH
+    let u=bx-ax;let w=bz-az;let r=cx-ax;let s=cz-az
+    let area=u*s-w*r
+    if area.abs()<0.0001 {return}
+    let x0=fieldEdge(std.num.min(ax,std.num.min(bx,cx)))
+    let x1=fieldEdge(std.num.max(ax,std.num.max(bx,cx))+1.0)
+    let z0=fieldEdge(std.num.min(az,std.num.min(bz,cz)))
+    let z1=fieldEdge(std.num.max(az,std.num.max(bz,cz))+1.0)
+    for j in z0..z1 {
+        for i in x0..x1 {
+            let x=i.to_f32()+0.5-ax;let z=j.to_f32()+0.5-az
+            let l=(x*s-z*r)/area
+            let t=(u*z-w*x)/area
+            if l<0.0 || t<0.0 || l+t>1.0 {continue}
+            let k=j*FIELD+i
+            let y=v[a+1]*(1.0-l-t)+v[b+1]*l+v[c+1]*t
+            map.height[k]=std.num.max(map.height[k],y)
+        }
+    }
+}
+
+fn spill(mut map:Survey,x:f32,y:f32,z:f32,radius:f32,flux:f32,cold:bool) {
+    let q=planeMap(x,z)
+    let b=mapBounds(x,z,radius)
+    let rr=radius*radius
+    for j in b[1]..b[3] {
+        let dz=(j.to_f32()+0.5-q[1])/DENSITY
+        for i in b[0]..b[2] {
+            let dx=(i.to_f32()+0.5-q[0])/DENSITY
+            let k=j*FIELD+i
+            let h=y-map.deck[k]
+            if h<=0.0 || h>radius {continue}
+            let d=dx*dx+dz*dz
+            if d>rr {continue}
+            let mix=1.0-d/rr
+            let power=flux*mix*mix/(1.0+19.0*d/rr+2.2*h*h/rr)
+            if cold {map.ice[k]+=power} else {map.heat[k]+=power}
+        }
+    }
+}
+
+fn streetPostX(i:u64)->f64 {
+    let xs=[-3.326f64,-2.54,-1.81,-0.986,-0.201,0.552,1.211,2.215]
+    xs[i]
+}
+fn streetPostZ(i:u64)->f64 {
+    let zs=[-2.422f64,-1.898,0.159,0.696]
+    zs[i]
+}
+fn districtSurvey(m:Mesh)->Survey {
+    let a=Survey {height:Vec.filled(FIELD*FIELD,0.0),deck:Vec.filled(FIELD*FIELD,0.0),
+        heat:Vec.filled(FIELD*FIELD,0.0),ice:Vec.filled(FIELD*FIELD,0.0)}
+    for i in 0..5u64 {measureBlock(mut a,footprint(i))}
+    for j in 0..7u64 {measureBlock(mut a,neighbourSite(j))}
+    measureBlock(mut a,[-0.028,0.151,0.204,0.204,0.204])
+    measureBlock(mut a,[0.966,0.92,0.517,0.27,0.515])
+    for j in (m.common.to_u64()/3)..(m.i.len()/3) {
+        let k=j*3
+        planTriangle(mut a,m.v,16*m.i[k].to_u64(),16*m.i[k+1].to_u64(),16*m.i[k+2].to_u64())
+    }
+    // Use the actual pane centres, colours and power. Only lower floors
+    // make a visible pool on the pavement. Older rooms can be dark.
+    for j in 0..(m.v.len()/16) {
+        let k=j*16
+        if m.v[k+3]!=14.0 || m.v[k+8]!=0.0 || m.v[k+9]!=1.0 || m.v[k+1]>0.42 || m.v[k+15]<=0.0 {continue}
+        let x=(m.v[k]+m.v[k+48])*0.5+0.029*m.v[k+4]
+        let y=(m.v[k+1]+m.v[k+49])*0.5
+        let z=(m.v[k+2]+m.v[k+50])*0.5+0.029*m.v[k+6]
+        spill(mut a,x,y,z,0.465,0.24*m.v[k+15],m.v[k+14]>m.v[k+12])
+    }
+    for j in 0..4u64 {
+        for i in 0..8u64 {
+            let x=streetPostX(i).to_f32()
+            let z=streetPostZ(j).to_f32()+if j%2==1 {-0.060} else {0.060}
+            spill(mut a,x,0.237,z,0.635,1.43,(i+2*j)%6==0)
+        }
+    }
+    for i in 0..5u64 {
+        let u=i.to_f32()*0.108
+        spill(mut a,-2.33+u,0.164,0.138,0.391,0.542,false)
+        spill(mut a,-0.978+u,0.163,0.172,0.372,0.568,false)
+        spill(mut a,-2.363+u,1.088,-0.245,0.213,0.84,false)
+    }
+    spill(mut a,-2.37,1.155,-0.655,0.29,0.09,false)
+    spill(mut a,-1.93,1.104,-0.662,0.317,0.62,false)
+    spill(mut a,-0.81,0.633,-0.080,0.27,0.69,false)
+    spill(mut a,0.937,0.632,0.031,0.255,0.58,false)
+    a
+}
+
+// Sample the projected horizon along eight spokes, including the contact
+// neighbourhood. A tall object across the block gets far less weight than
+// a sill or tyre beside the sample. Only the unobstructed sky is blue.
+fn skyAt(map:Survey,k:u64)->f32 {
+    let y=map.deck[k]+0.012
+    let over=map.height[k]-y
+    let deltas=[1i64,-1,768,-768,769,-769,767,-767]
+    let steps=[1i64,2,3,5,8,13,21,35,54,83]
+    let shadow=0.0f32
+    for j in 0..8u64 {
+        let best=0.0f32
+        let fuzz=if j<4 {0.01041667f32} else {0.0147314f32}
+        for n in steps {
+            let b=(k.to_i64()+n*deltas[j]).to_u64()
+            let d=n.to_f32()*fuzz
+            let h=map.height[b]-y
+            if h<=0.0 {continue}
+            let o=h*h/(h*h+d*d)
+            best=std.num.max(best,o/(1.0+2.5*d))
+        }
+        shadow+=best
+    }
+    let beam=if over>0.008 {0.29f32} else {1.0f32}
+    (1.0-0.115*shadow)*beam
+}
+fn attenuation(x:f32)->u32 {
+    std.num.clamp(x*255.0+0.5,0.0,255.0).to_u32()
+}
+fn lightPlan(mut pixels:[u32],m:Mesh) {
+    let a=districtSurvey(m)
+    for j in 0..FIELD {
+        for i in 0..FIELD {
+            let k=j*FIELD+i
+            let clear=if i>=84 && j>=84 && i<684 && j<684 {skyAt(a,k)} else {1.0f32}
+            let g=attenuation(clear.sqrt())
+            let b=attenuation((a.heat[k]/(1.0+a.heat[k])).sqrt())
+            let alpha=attenuation(a.ice[k]/(1.0+a.ice[k]))
+            pixels[k]=(pixels[k]&255) | (g<<8) | (b<<16) | (alpha<<24)
+        }
+    }
+}

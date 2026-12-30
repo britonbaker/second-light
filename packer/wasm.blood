@@ -1,0 +1,138 @@
+namespace webship
+
+// Only the scalar and reference instructions required by the browser ABI.
+// The current Blood C ABI carries numbers and slices. Reference types live
+// in a separate module built here. Indexes are assigned as we emit methods.
+priv const I:u8=0x7f
+priv const D:u8=0x7c
+priv const R:u8=0x6f
+priv const VOID:u8=0x40
+priv struct Link {name:str,id:u32}
+pub struct Module {
+    links:Vec<Link>,declared:Vec<u8>,entry:u32,
+    types:Vec<u8>,imports:Vec<u8>,functions:Vec<u8>,globals:Vec<u8>,exports:Vec<u8>,bodies:Vec<u8>,
+    imported:u32,externalGlobals:u32,localGlobals:u32,built:u32,published:u32
+}
+pub struct Code {bytes:Vec<u8>}
+
+priv fn wasm()->Module {
+    Module {links:Vec.new(),declared:Vec.new(),entry:0,types:Vec.new(),imports:Vec.new(),functions:Vec.new(),globals:Vec.new(),
+        exports:Vec.new(),bodies:Vec.new(),imported:0,externalGlobals:0,localGlobals:0,built:0,published:0}
+}
+priv fn code()->Code {Code {bytes:Vec.new()}}
+priv fn leb(mut out:Vec<u8>,n:u32) {
+    let x=n
+    while x>=128 {out.push((128|(x&127)).to_u8());x=x>>7}
+    out.push(x.to_u8())
+}
+priv fn vector(mut out:Vec<u8>,v:[u8]) {
+    leb(mut out,v.len().to_u32());out.push_bytes(v)
+}
+priv fn nameBytes(mut out:Vec<u8>,s:str) {vector(mut out,std.bytes.of_str(s))}
+priv fn typed(mut out:Vec<u8>,args:[u8],result:u8) {
+    out.push(0x60);vector(mut out,args)
+    if result==VOID {out.push(0)} else {out.push(1);out.push(result)}
+}
+pub fn Module.native(mut m:Module,owner:str,name:str,args:[u8],ret:u8)->u32 {
+    let id=m.imported
+    typed(mut m.types,args,ret)
+    nameBytes(mut m.imports,owner);nameBytes(mut m.imports,name)
+    m.imports.push(0);leb(mut m.imports,id)
+    m.imported+=1
+    id
+}
+pub fn Module.constant(mut m:Module,owner:str,name:str)->u32 {
+    let id=m.externalGlobals
+    nameBytes(mut m.imports,owner);nameBytes(mut m.imports,name)
+    m.imports.push_bytes([3,R,0])
+    m.externalGlobals+=1
+    id
+}
+pub fn Module.slot(mut m:Module,t:u8)->u32 {
+    let id=m.externalGlobals+m.localGlobals
+    m.globals.push(t);m.globals.push(1)
+    if t==R {m.globals.push_bytes([0xd0,R])} else {m.globals.push_bytes([0x41,0])}
+    m.globals.push(0x0b)
+    m.localGlobals+=1
+    id
+}
+priv fn publish(mut m:Module,name:str,kind:u8,id:u32) {
+    nameBytes(mut m.exports,name);m.exports.push(kind);leb(mut m.exports,id)
+    m.published+=1
+}
+pub fn Module.add(mut m:Module,name:str,args:[u8],ret:u8,locals:[u8],b:Code)->u32 {
+    let id=m.imported+m.built
+    typed(mut m.types,args,ret);leb(mut m.functions,id)
+    let body:Vec<u8>=Vec.new()
+    leb(mut body,locals.len().to_u32())
+    for t in locals {body.push(1);body.push(t)}
+    body.push_bytes(b.bytes);body.push(0x0b)
+    vector(mut m.bodies,body)
+    if name.len()!=0 {
+        m.links.push(Link {name:name.clone(),id})
+        leb(mut m.declared,id)
+    }
+    m.built+=1
+    id
+}
+priv fn section(mut out:Vec<u8>,kind:u8,n:u32,bytes:[u8]) {
+    if n==0 {return}
+    let header:Vec<u8>=Vec.new()
+    leb(mut header,n)
+    out.push(kind);leb(mut out,(bytes.len()+header.len()).to_u32())
+    out.push_bytes(header);out.push_bytes(bytes)
+}
+priv fn assemble(mut m:Module)->Vec<u8> {
+    let out:Vec<u8>=Vec.new()
+    out.push_bytes([0,97,115,109,1,0,0,0])
+    publish(mut m,"handles",1,0)
+    section(mut out,1,m.imported+m.built,m.types)
+    section(mut out,2,m.imported+m.externalGlobals,m.imports)
+    section(mut out,3,m.built,m.functions)
+    // Public object handles (320), private key strings (1,024). Neither grows.
+    section(mut out,4,2,[R,1,0xc0,2,0xc0,2,R,1,0x80,8,0x80,8])
+    // One private, fixed Wasm page for literal-key tags. No guest data here.
+    section(mut out,5,1,[1,1,1])
+    section(mut out,6,m.localGlobals,m.globals)
+    section(mut out,7,m.published,m.exports)
+    let start:Vec<u8>=Vec.new()
+    leb(mut start,m.entry)
+    out.push(8);vector(mut out,start)
+    // A declarative element segment makes these functions available to
+    // ref.func without exposing a JavaScript-facing function table.
+    let elem:Vec<u8>=Vec.new()
+    elem.push_bytes([3,0]);leb(mut elem,m.links.len().to_u32());elem.push_bytes(m.declared)
+    section(mut out,9,1,elem)
+    section(mut out,10,m.built,m.bodies)
+    out
+}
+pub fn Code.op(mut b:Code,n:u8) {b.bytes.push(n)}
+pub fn Code.index(mut b:Code,n:u8,i:u32) {b.op(n);leb(mut b.bytes,i)}
+pub fn Code.arg(mut b:Code,i:u32) {b.index(0x20,i)}
+pub fn Code.save(mut b:Code,i:u32) {b.index(0x21,i)}
+pub fn Code.tee(mut b:Code,i:u32) {b.index(0x22,i)}
+pub fn Code.global(mut b:Code,i:u32) {b.index(0x23,i)}
+pub fn Code.assign(mut b:Code,i:u32) {b.index(0x24,i)}
+pub fn Code.call(mut b:Code,i:u32) {b.index(0x10,i)}
+pub fn Code.at(mut b:Code) {b.index(0x25,0)}
+pub fn Code.put(mut b:Code) {b.index(0x26,0)}
+pub fn Code.refAt(mut b:Code,i:u32) {b.arg(i);b.at()}
+pub fn Code.int(mut b:Code,i:u32) {
+    b.op(0x41)
+    let x=i
+    // Nonnegative signed LEB. A leading sign bit needs another byte.
+    while x>=64 {b.op((128|(x&127)).to_u8());x=x>>7}
+    b.op(x.to_u8())
+}
+pub fn Code.drop(mut b:Code) {b.op(0x1a)}
+pub fn Code.done(mut b:Code) {b.op(0x0b)}
+pub fn Code.when(mut b:Code,t:u8) {b.op(0x04);b.op(t)}
+pub fn Code.otherwise(mut b:Code) {b.op(0x05)}
+pub fn Code.attempt(mut b:Code,t:u8) {b.op(0x06);b.op(t)}
+pub fn Code.rescue(mut b:Code) {b.op(0x19)}
+
+test "LEB indexes and positive signed immediates differ at bit six" {
+    let b=code()
+    b.int(64);b.int(128)
+    assert b.bytes.len()==6 && b.bytes[1]==192 && b.bytes[2]==0 && b.bytes[4]==128 && b.bytes[5]==1
+}

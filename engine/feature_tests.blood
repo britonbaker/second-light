@@ -1,0 +1,107 @@
+namespace projection
+
+test "The live film rig matches every centre exposure of the square master" {
+    let s:[f32;32]=[0.0;32]
+    let pose:[f32;24]=[0.0;24]
+    let g:[f32;416]=[0.0;416]
+    let frameData:[f32;416]=[0.0;416]
+    g[103]=1.0
+    let _=step(mut s,mut pose,mut g,1,6.0,0.0,0.0,1024.0)
+    for i in 0..480u32 {
+        let t=(i.to_f32()+0.5)/24.0
+        let _=step(mut s,mut pose,mut g,6,t,0.0,0.0,1024.0)
+        tabletop(mut frameData,t,1024.0,0.0)
+        for j in 0..392u64 {assert g[j]==frameData[j]}
+    }
+    let _=step(mut s,mut pose,mut g,0,0.0,0.0,0.042,1024.0)
+    assert s[0]<0.030 && g[60]==1.0 && g[91]==0.0
+}
+test "Taking the light mid lift or mid crossing preserves the first frame" {
+    let s:[f32;32]=[0.0;32]
+    let pose:[f32;24]=[0.0;24]
+    let g:[f32;416]=[0.0;416]
+    for aspect in [1.0f32,390.0/844.0,1920.0/1080.0] {
+        for t in [0.15f32,6.69,7.13,7.42,7.74,8.24,10.53,12.365,13.86,14.91,15.83,18.92] {
+            g[103]=aspect
+            let _=step(mut s,mut pose,mut g,1,6.0,0.0,0.0,1024.0)
+            let _=step(mut s,mut pose,mut g,6,t,0.0,0.0,1024.0)
+            let old=g
+            let _=step(mut s,mut pose,mut g,10,0.0,0.0,0.0,1024.0)
+            for j in 0..64u64 {assert (old[j]-g[j]).abs()<0.00005}
+            for j in 120..136u64 {assert (old[j]-g[j]).abs()<0.00005}
+            assert s[9]==1.0 && g[103]==aspect && g[51]== -1.0
+        }
+    }
+}
+test "A tap only visit leads to the print and a stable rear lane" {
+    let s:[f32;32]=[0.0;32]
+    let pose:[f32;24]=[0.0;24]
+    let g:[f32;416]=[0.0;416]
+    let c:[f32;160]=[0.0;160]
+    let _=configure(mut c,1,390.0,8,8,0)
+    let _=dispatch(mut s,mut pose,mut g,mut c,1,390.0,844.0,0,2,0.0,-1.0,-1.0,0,0.0)
+    assert s[1]==6.0 && c[64]==0.0 && g[91]==0.0
+    let _=step(mut s,mut pose,mut g,6,0.69,0.0,0.0,720.0)
+    for world in [7.0f32,2.0,4.0] {
+        for event in [2u32,4u32] {
+            let _=dispatch(mut s,mut pose,mut g,mut c,event,152.0,421.0,887712355,6,0.0,-1.0,-1.0,0,0.0)
+        }
+        for _ in 0..24u32 {
+            let _=step(mut s,mut pose,mut g,0,0.0,0.0,1.0/60.0,720.0)
+        }
+        assert g[60]==world
+    }
+    assert s[15]==0.0
+    for _ in 0..264u32 {let _=step(mut s,mut pose,mut g,0,0.0,0.0,1.0/60.0,720.0)}
+    assert s[15]==1.0 && s[12]==15.49 && s[9]==1.0 && g[91]==1.0
+    let eye=[g[48],g[49],g[50]]
+    for _ in 0..720u32 {
+        let _=step(mut s,mut pose,mut g,0,0.0,0.0,1.0/60.0,720.0)
+        for j in 0..3u64 {assert eye[j]==g[48+j]}
+    }
+}
+test "Each manual world stays in its own room loop and leaves the switch tail intact" {
+    let s:[f32;32]=[0.0;32]
+    let c:[f32;160]=[0.0;160]
+    c[16]=1.0;s[1]=6.0;s[9]=1.0
+    for world in [5u32,7,6,4] {
+        s[19]=world.to_f32()
+        s[0]=19.94;s[22]=17.84
+        scorePlan(s,mut c,2.0)
+        let span=roomSpan(world)
+        assert c[79]==s[19] && c[64]==2.0 && c[65]==1.0 && c[67]==0.0
+        assert c[69]>=span[0] && c[69]<span[1]
+        scorePlan(s,mut c,2.0)
+        assert c[65]==0.0
+    }
+    let table:[u32;24]=[0;24]
+    assert tracks(mut table)==1 && table[4]==960000 && table[5]==624000
+}
+test "Still film shots reuse their shadow map until the light or the stage changes" {
+    let cache:[u32;176]=[0;176]
+    let g:[f32;416]=[0.0;416]
+    tabletop(mut g,12.365,1024.0,0.0)
+    assert shadowChanged(mut cache,g)
+    assert !shadowChanged(mut cache,g)
+    stageTraffic(mut g,13.025)
+    assert !shadowChanged(mut cache,g)
+    g[83]+=0.01
+    assert shadowChanged(mut cache,g)
+    g[16]+=0.001
+    assert shadowChanged(mut cache,g)
+}
+test "Film and handheld use dedicated replay keys and share the city shortcut" {
+    let s:[f32;32]=[0.0;32]
+    let pose:[f32;24]=[0.0;24]
+    let g:[f32;416]=[0.0;416]
+    let _=step(mut s,mut pose,mut g,1,6.0,0.0,0.0,720.0)
+    for k in [54.0f32,52.0] {
+        let layer=if k==52.0 {6.0f32} else {5.0f32}
+        let _=step(mut s,mut pose,mut g,7,k,0.0,0.0,720.0)
+        let _=step(mut s,mut pose,mut g,7,67.0,0.0,0.0,720.0)
+        assert s[1]==layer && g[60]==2.0 && s[9]==1.0
+        assert (s[1]==6.0)==(g[51]<0.0)
+        let _=step(mut s,mut pose,mut g,7,82.0,0.0,0.0,720.0)
+        assert s[1]==layer && s[0]==0.0 && s[9]==0.0
+    }
+}

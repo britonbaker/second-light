@@ -1,0 +1,13 @@
+namespace projection
+
+// Replaced only in the dedicated recording build. The interactive binary
+// has no transport, frame capture, or recorder endpoint.
+priv const IN_STUDIO:bool=false
+@derive(Copy)
+@repr(C)
+pub struct Take { reserved:u32 }
+priv fn planTake(mut _s:Session)->bool needs {Host} {false}
+priv fn beginTake(mut _s:Session)->bool needs {Host} {false}
+priv fn emitSample(_s:Session) needs {Host} {}
+priv fn takeEvent(mut _s:Session,_event:u32,_tag:u32)->bool needs {Host} {false}
+priv fn cancelTake(_s:Session) needs {Host} {}

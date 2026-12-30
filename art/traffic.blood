@@ -1,0 +1,83 @@
+namespace bake
+
+// The two traffic lanes and parked cars share a body builder. Each section
+// gives the width, shoulder, glass and roof line at one longitudinal slice.
+// Curved ends taper in plan as well as in side view.
+fn autoPanel(mut m:Mesh,o:[f64;3],a:[f64;3],b:[f64;3],c:[f64;3],d:[f64;3],finish:Paint) {
+    let n=norm(cross(diff(b,a),diff(d,a)))
+    let k=count(m)
+    vertex(mut m,vadd(o,a),n,0.0,0.0,finish)
+    vertex(mut m,vadd(o,b),n,1.0,0.0,finish)
+    vertex(mut m,vadd(o,c),n,1.0,1.0,finish)
+    vertex(mut m,vadd(o,d),n,0.0,1.0,finish)
+    quad(mut m,k,k+1,k+2,k+3)
+}
+
+fn autoBand(mut m:Mesh,o:[f64;3],a:[f64;5],b:[f64;5],skin:Paint,lid:Paint) {
+    let a0=[a[0],a[1],a[2]];let a1=[a[0],a[3],a[4]]
+    let b0=[b[0],b[1],b[2]];let b1=[b[0],b[3],b[4]]
+    let v0=[a0[0],a0[1],-a0[2]];let v1=[a1[0],a1[1],-a1[2]]
+    let w0=[b0[0],b0[1],-b0[2]];let w1=[b1[0],b1[1],-b1[2]]
+    autoPanel(mut m,o,a0,b0,b1,a1,skin)
+    autoPanel(mut m,o,w0,v0,v1,w1,skin)
+    autoPanel(mut m,o,a1,b1,w1,v1,lid)
+}
+
+priv fn motorcar(mut m:Mesh,id:f64,o:[f64;3],rgb:u32,cab:bool,estate:bool) {
+    let still=id==0.0
+    let body=coat(10.0,id,rgb,0.0,2.0,0.0)
+    let window=coat(10.0,id,0x243846,0.0,8.0,0.0)
+    let rubber=coat(10.0,id,0x101214,0.0,2.0,0.0)
+    let rim=coat(10.0,id,0x879099,0.0,1.0,0.0)
+    let cover=if still {powder()} else {body}
+    let sections=[[-0.091f64,0.012,0.030,0.037,0.032],[-0.081,0.011,0.037,0.042,0.038],
+        [-0.044,0.009,0.037,0.042,0.039],[0.042,0.009,0.037,0.040,0.039],
+        [0.077,0.011,0.035,0.035,0.037],[0.092,0.014,0.029,0.031,0.032]]
+    for k in 0..5u64 {autoBand(mut m,o,sections[k],sections[k+1],body,if k==0 && still {cover} else {body})}
+    let hatch=if estate {-0.082f64} else {-0.063f64}
+    let post=if estate {-0.067f64} else {-0.039f64}
+    let top=if estate {0.069f64} else {0.062f64}
+    autoBand(mut m,o,[hatch,0.041,0.034,0.043,0.031],[post,0.041,0.036,top,0.029],body,window)
+    autoBand(mut m,o,[post,0.041,0.036,top,0.029],[0.015,0.040,0.036,top,0.028],window,cover)
+    autoBand(mut m,o,[0.015,0.040,0.036,top,0.028],[0.047,0.039,0.034,0.041,0.032],body,window)
+    box(mut m,shifted(o,UP,0.012),[0.164,0.008,0.059],rubber)
+    box(mut m,vadd(o,[0.090,0.022,0.0]),[0.005,0.018,0.061],body)
+    box(mut m,vadd(o,[-0.089,0.025,0.0]),[0.006,0.023,0.064],body)
+    box(mut m,vadd(o,[0.093,0.023,0.0]),[0.002,0.010,0.034],rubber)
+    box(mut m,vadd(o,[-0.093,0.022,0.0]),[0.002,0.007,0.021],rim)
+    for j in 0..2u64 {
+        let s=positive(j==1)
+        let trim=if still {body} else {rubber}
+        bar(mut m,vadd(o,[-0.012,0.041,0.036*s]),vadd(o,[-0.012,top,0.029*s]),0.0033,trim)
+        bar(mut m,vadd(o,[0.015,top,0.029*s]),vadd(o,[0.047,0.040,0.033*s]),0.0035,body)
+        bar(mut m,vadd(o,[post,top,0.029*s]),vadd(o,[hatch,0.042,0.033*s]),0.004,body)
+        box(mut m,vadd(o,[0.031,0.044,0.039*s]),[0.009,0.005,0.009],body)
+        box(mut m,vadd(o,[0.091,0.028,0.024*s]),[0.006,0.008,0.014],lamp(0xfff5dc,if still {0.0} else {5.7},id))
+        box(mut m,vadd(o,[-0.092,0.030,0.023*s]),[0.005,0.009,0.018],lamp(0xff3112,if still {0.0} else {4.4},id))
+        for k in 0..2u64 {
+            let x=0.057*positive(k==1)
+            drum(mut m,vadd(o,[x,0.0145,0.035*s]),0.015,0.015,0.013,11,1,rubber)
+            drum(mut m,vadd(o,[x,0.0145,0.0415*s]),0.0087,0.0087,0.0017,9,1,rim)
+        }
+    }
+    if cab {
+        box(mut m,vadd(o,[-0.013,top+0.003,0.0]),[0.017,0.006,0.035],rubber)
+        box(mut m,vadd(o,[-0.013,top+0.008,0.0]),[0.014,0.008,0.029],lamp(0xffbf57,1.5,id))
+    }
+    if still {
+        box(mut m,vadd(o,[0.0,0.003,0.0]),[0.163,0.005,0.079],rubber)
+    }
+}
+fn trafficFleet(mut m:Mesh) {
+    let cars=[0xedaa24u32,0xd1d5da,0x8e1d15,0x374757,0xffb414,0x35707a]
+    for i in 0..6u64 {
+        let id=if i<4 {i.to_f64()+3.0} else {i.to_f64()+4.0}
+        motorcar(mut m,id,[0.0,0.0,0.0],cars[i],i==0 || i==4,i==1 || i==3)
+    }
+    let parked=[[-3.229f64,0.218],[-2.932,0.218],[-2.535,0.221],[-2.945,0.633],[-2.136,0.636],
+        [-2.24,-2.371],[-2.586,-2.372],[-0.742,-1.959],[0.008,-1.96],[0.394,0.216],[0.728,0.218]]
+    let colors=[0x385159u32,0x905243,0x233757,0xa4a48c,0x6d1d16,0x35414b,0xb49661]
+    for i in 0..parked.len() {
+        motorcar(mut m,0.0,[parked[i][0],0.001,parked[i][1]],colors[i%7],false,i%3==0)
+    }
+}

@@ -1,0 +1,132 @@
+namespace projection
+
+// Slices are independent, including prediction at their top edge. Each
+// strip owns its exact reconstruction. Search only when inexpensive
+// samples suggest that a nonzero motion vector could pay for itself.
+struct AvcStrip {
+    first:u64
+    rows:u64
+    reference:Vec<u8>
+    bytes:Vec<u8>
+}
+fn makeStrips(count:u64)->Vec<AvcStrip> {
+    let strips:Vec<AvcStrip>=Vec.with_capacity(count)
+    for k in 0..count {
+        let start=MB_H*k/count
+        let n=MB_H*(k+1)/count-start
+        strips.push(AvcStrip {first:start,rows:n,reference:Vec.filled(n*(FRAME_W*24),0),bytes:Vec.new()})
+    }
+    strips
+}
+// Use the spatial contrast of the source to protect lettering and
+// fine edges. Always carry the *last transmitted* QP past empty blocks.
+fn contrastClass(src:[u8],at:u64)->u64 {
+    let lo=255u8;let hi=0u8
+    for j in 0..4u64 {
+        for k in 0..4u64 {
+            let v=src[at+FRAME_W+1+(FRAME_W*4)*j+4*k+j%2]
+            lo=std.num.min(lo,v);hi=std.num.max(hi,v)
+        }
+    }
+    if hi-lo<13 {0} else if hi-lo<48 {1} else {2}
+}
+fn encodeStrip(mut piece:AvcStrip,src:[u8],prior:[u8],index:u64,qs:[Quant],offset:[i32],adj:i32,travel:u64,partial:u64,adapt:bool) {
+    let key=index%60==0
+    let b=bitSink(if key {64000} else {16000})
+    sliceHeader(mut b,piece.first,index,adj)
+    // Fixed-capacity luma and chroma predictor lanes match sendBlocks.
+    let above:[u8;640]=[255;640]
+    let left:[u8;8]=[255;8]
+    let skip=0u32
+    let last=0i32
+    let dc:[i32;8]=[0;8]
+    let chroma=piece.rows*(FRAME_W*16)
+    let topMv:[[i32;2];80]=[[0,0];80]
+    for row in 0..piece.rows {
+        for j in 0..8u64 {left[j]=255}
+        let my=row+piece.first
+        let west=[0i32,0i32];let corner=[0i32,0i32]
+        for x in 0..MB_W {
+            let levels:[i32;384]=[0;384]
+            let base=my*(FRAME_W*16)+x*16
+            let area=if adapt {contrastClass(src,base)} else {1u64}
+            let q=qs[area]
+            let dest=row*(FRAME_W*16)+x*16
+            let at=chroma+row*(FRAME_W*4)+x*8
+            let north=topMv[x]
+            let next=if x+1<MB_W {topMv[x+1]} else {corner}
+            let pred=mvPredict(west,north,next,row!=0)
+            let skipVector=if nonzeroMotion(west) && nonzeroMotion(north) {pred} else {[0i32,0i32]}
+            let mv=[0i32,0i32]
+            if !key && travel>0 && x!=0 && x+1!=MB_W && my!=0 && my+1!=MB_H {
+                mv=searchMotion(src,base,prior,base,pred,travel,partial)
+                if nonzeroMotion(mv) {
+                    predictMotion(mut piece.reference,prior,dest,at,piece.rows*(FRAME_W*4),base,PIXELS+my*(FRAME_W*4)+x*8,mv)
+                }
+            }
+            west=mv;corner=north;topMv[x]=mv
+            let luma=lumaMb(src,base,mut piece.reference,dest,x,row,q,key,mut levels[..256])
+            let srcChroma=PIXELS+my*(FRAME_W*8)+x*16
+            let u=colorMb(src,srcChroma,mut piece.reference,at,x,row,q,key,mut levels[256..320],mut dc[..4])
+            let v=colorMb(src,srcChroma+1,mut piece.reference,at+piece.rows*(FRAME_W*4),x,row,q,key,mut levels[320..384],mut dc[4..])
+            let cbp=luma+std.num.max(u,v)
+            if !key && cbp==0 && mv[0]==skipVector[0] && mv[1]==skipVector[1] {
+                skip+=1
+                for k in 0..8u64 {left[k]=0}
+                for k in 0..4u64 {above[4*x+k]=0}
+                for k in 0..2u64 {above[320+x*2+k]=0;above[480+x*2+k]=0}
+                continue
+            }
+            if key {
+                // I_4x4. All neighbours use DC prediction too.
+                ue(mut b,0);bits(mut b,16,65535);ue(mut b,0)
+                ue(mut b,CBP_I[cbp.to_u64()])
+            } else {
+                // P_L0_16x16, one reference, signed quarter-pixel differences.
+                ue(mut b,skip);skip=0
+                ue(mut b,0)
+                se(mut b,mv[0]-pred[0]);se(mut b,mv[1]-pred[1])
+                ue(mut b,CBP_P[cbp.to_u64()])
+            }
+            if cbp!=0 {se(mut b,offset[area]-last);last=offset[area]}
+            sendBlocks(mut b,levels,dc,cbp,x,mut above,mut left)
+        }
+    }
+    if skip!=0 {ue(mut b,skip)}
+    rbspEnd(mut b)
+    piece.bytes=std.mem.take(mut b.bytes)
+}
+// Only the predictor context stops at a slice boundary. The previous
+// picture can be sampled across it. Copy one read-only frame so each
+// worker can update its own slice in place without any races.
+fn previousPicture(strips:[AvcStrip],mut image:Vec<u8>) {
+    for s in strips {
+        let n=s.rows*(FRAME_W*4)
+        image.copy_from_slice(s.first*(FRAME_W*16),s.reference,0,n*4)
+        image.copy_from_slice(PIXELS+s.first*(FRAME_W*4),s.reference,n*4,n)
+        image.copy_from_slice((PIXELS+PIXELS/4)+s.first*(FRAME_W*4),s.reference,n*5,n)
+    }
+}
+fn encodeAvc(mut v:Track,mut strips:[AvcStrip],src:[u8],prior:[u8],index:u64,qp:u32,travel:u64,partial:u64,adapt:bool) needs {std.tasks.Tasks} {
+    let key=index%60==0
+    let adj=if key {-2i32} else {0i32}
+    let base=qp.to_i32()+adj
+    let offset=if adapt {[3i32,1,-1]} else {[0i32,0,0]}
+    for i in 0..3u64 {offset[i]=std.num.clamp(base+offset[i],12i32,29i32)-base}
+    let qs=[quantSettings((base+offset[0]).to_u32(),key),quantSettings((base+offset[1]).to_u32(),key),quantSettings((base+offset[2]).to_u32(),key)]
+    std.tasks.par_for_chunks_mut(mut strips,1,|_i:u64,mut chunk:[AvcStrip]| -> () {
+        encodeStrip(mut chunk[0],src,prior,index,qs,offset,adj,travel,partial,adapt)
+    })
+    let total=0u64
+    for s in strips {total+=s.bytes.len()+5}
+    let out:Vec<u8>=Vec.with_capacity(total+total/4+32)
+    for s in strips {
+        let pos=out.len()
+        out.push_u32_be(0)
+        nal(mut out,if key {0x65u8} else {0x41u8},s.bytes)
+        let n=out.len()-pos-4
+        out.put_u32_be(pos,n.to_u32())
+    }
+    let delta=frameTicks(v)
+    sample(mut v,move out,delta,index.to_u32(),key)
+}

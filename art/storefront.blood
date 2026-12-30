@@ -1,0 +1,134 @@
+namespace bake
+
+// Support brackets, grating, two rails and stair stringers with separate
+// treads. Stairs alternate at the landings to avoid running off the wall.
+fn escapeStairs(mut m:Mesh,f:Elevation,center:f64) {
+    let iron=metal(0x242527)
+    let edge=metal(0x454444)
+    let n=levelCount(f.id)
+    let base=shopHeight(f.id)
+    let pitch=(f.height-base-if f.id==0 {0.062} else {0.040})/n.to_f64()
+    for k in 0..n {
+        let y=base+0.016+pitch*k.to_f64()
+        section(mut m,f,center,y,0.049,0.328,0.010,0.076,iron)
+        section(mut m,f,center,y+0.005,0.077,0.33,0.0035,0.022,powder())
+        for j in 0..2u64 {
+            let v=positive(j==1)
+            let x=center+0.151*v
+            bar(mut m,loc(f,x,y,0.074),loc(f,x,y-0.051,0.017),0.0048,iron)
+            section(mut m,f,x,y+0.047,0.051,0.004,0.004,0.079,iron)
+            section(mut m,f,center,y+0.024+j.to_f64()*0.024,0.087,0.324,0.0042,0.0042,iron)
+        }
+        for j in 0..12u64 {
+            section(mut m,f,center-0.154+0.028*j.to_f64(),y+0.024,0.085,0.0036,0.05,0.004,edge)
+        }
+        if k+1<n {
+            let side=positive(k%2==0)
+            for j in 0..2u64 {
+                let d=0.091+0.042*j.to_f64()
+                bar(mut m,loc(f,center-0.099*side,y,d),loc(f,center+0.099*side,y+pitch,d),0.006,iron)
+            }
+            bar(mut m,loc(f,center-0.099*side,y+0.04,0.134),loc(f,center+0.099*side,y+pitch+0.04,0.134),0.0047,iron)
+            for j in 0..8u64 {
+                let t=j.to_f64()/7.0
+                let a=center+(t-0.5)*0.198*side
+                section(mut m,f,a,y+pitch*t,0.109,0.028,0.004,0.049,edge)
+                if j%2==0 {section(mut m,f,a,y+pitch*t+0.023,0.132,0.0035,0.045,0.0035,iron)}
+            }
+        }
+    }
+}
+
+// A glazed entrance and canvas shop awnings with sewn stripes.
+fn canvas(mut m:Mesh,f:Elevation,u:f64,width:f64,tone:u32) {
+    let height=shopHeight(f.id)-0.003
+    let axis=f.across
+    let center=loc(f,u,height-0.023,0.062)
+    let trim=painted(tone)
+    oriented(mut m,center,[if f.side%2==0 {width} else {0.081},0.006,if f.side%2==0 {0.081} else {width}],trim,axis,0.535)
+    section(mut m,f,u,height-0.049,0.096,width,0.019,0.006,trim)
+    let pitch=width/9.0
+    for k in 0..5u64 {
+        let x=u+pitch*(2.0*k.to_f64()-4.0)
+        let b=loc(f,x,height-0.018,0.063)
+        let size:[f64;3]=if f.side%2==0 {[pitch*0.8,0.004,0.078]} else {[0.078,0.004,pitch*0.8]}
+        oriented(mut m,b,size,painted(0xd9c5a0),axis,0.535)
+        strip(mut m,f,x,height-0.049,0.100,pitch*0.8,0.018,painted(0xd9c5a0))
+    }
+    section(mut m,f,u,height-0.054,0.085,width-0.012,0.004,0.009,glow(0xffb574,1.36))
+}
+
+fn theatre(mut m:Mesh) {
+    let f=elevation(3,0)
+    let w=f.span
+    let u=w*0.5
+    let red=painted(0x682427)
+    let copper=metal(0xc88b4d)
+    let tubing=glow(0xf62e1c,2.45)
+    let honey=glow(0xffc369,3.26)
+    section(mut m,f,u,0.155,0.084,0.492,0.059,0.155,red)
+    section(mut m,f,u,0.187,0.086,0.49,0.008,0.149,powder())
+    for k in 0..2u64 {
+        let side=positive(k==1)
+        let x=u+side*0.246
+        section(mut m,f,x,0.154,0.086,0.009,0.046,0.152,copper)
+        section(mut m,f,x+0.005*side,0.154,0.086,0.012,0.028,0.149,glow(0xffb551,0.615))
+        section(mut m,f,u,0.155+0.021*side,0.166,0.499,0.006,0.008,tubing)
+        section(mut m,f,x,0.343,0.026,0.031,0.344,0.020,red)
+        section(mut m,f,x,0.345,0.038,0.007,0.357,0.010,tubing)
+        section(mut m,f,x+side*0.011,0.346,0.041,0.0035,0.300,0.005,honey)
+        section(mut m,f,x,0.079,0.135,0.020,0.103,0.024,copper)
+    }
+    strip(mut m,f,u,0.155,0.163,0.468,0.034,glow(0xffcb75,0.89))
+    // Letter rails with individual dark notices. Two staggered rows keep
+    // small lettering at the same scale as the brass ticket windows.
+    for row in 0..2u64 {
+        let y=0.147+0.015*row.to_f64()
+        for k in 0..27u64 {
+            if k%8==6 || (row==0 && k%5==3) {continue}
+            let a=u+(k.to_f64()-13.0)*0.011
+            strip(mut m,f,a,y,0.164,0.005+hash((k+row*31).to_u32())*0.003,0.008,metal(0x53301a))
+        }
+    }
+    for j in 0..28u64 {
+        let a=u-0.2349+0.0174*j.to_f64()
+        section(mut m,f,a,0.123,0.163,0.007,0.006,0.007,honey)
+    }
+    // LUX in gold glass tubing on three stepped black enamel panels.
+    for j in 0..3u64 {
+        section(mut m,f,u,0.203+j.to_f64()*0.018,0.13,0.314-0.047*j.to_f64(),0.018,0.023,painted(0x251820))
+    }
+    let lines:[[f64;4];7]=[
+        [-1.0,1.0,-1.0,-1.0],[-1.0,-1.0,1.0,-1.0],
+        [-1.0,1.0,-1.0,-1.0],[-1.0,-1.0,1.0,-1.0],[1.0,-1.0,1.0,1.0],
+        [-1.0,-1.0,1.0,1.0],[1.0,-1.0,-1.0,1.0]]
+    for k in 0..7u64 {
+        let x=u+if k<2 {-0.078} else if k<5 {0.0} else {0.078}
+        let v=lines[k]
+        bar(mut m,loc(f,x+0.023*v[0],0.225+0.031*v[1],0.146),loc(f,x+0.023*v[2],0.225+0.031*v[3],0.146),0.008,honey)
+    }
+}
+
+fn storefronts(mut m:Mesh) {
+    escapeStairs(mut m,elevation(0,1),0.444)
+    escapeStairs(mut m,elevation(2,0),0.339)
+    escapeStairs(mut m,elevation(4,1),0.229)
+    theatre(mut m)
+    for j in 0..3u64 {
+        canvas(mut m,elevation(0,1),0.181+0.319*j.to_f64(),0.275,0x433333)
+    }
+    for i in [2u64,4] {
+        for k in 0..2u64 {canvas(mut m,elevation(i,k),0.275,0.49,if i==4 {0x144844} else {0x742b26})}
+    }
+    let f=elevation(0,0)
+    for i in 0..21u64 {
+        section(mut m,f,0.291+i.to_f64()*0.025,0.137,0.143,0.0082,0.0082,0.0082,glow(0xffc46f,2.9))
+    }
+    section(mut m,f,0.541,0.016,0.086,0.204,0.014,0.147,painted(0x76241e))
+    section(mut m,f,0.541,0.126,0.110,0.52,0.004,0.031,glow(0xffbf6a,1.45))
+    for k in 0..2u64 {
+        let u=0.541+positive(k==0)*0.124
+        section(mut m,f,u,0.064,0.144,0.008,0.093,0.008,metal(0xc29b5e))
+        bead(mut m,loc(f,u,0.109,0.144),0.012,glow(0xffc080,2.73))
+    }
+}

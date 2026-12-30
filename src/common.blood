@@ -1,0 +1,60 @@
+namespace shade
+
+// Shared deterministic noise. The sky, wet floor and window lights agree across passes.
+fn hash2(p: V2) -> f32 {
+    let x: V3 = fract3(mul3(xyx2(p), v3(0.1031, 0.1030, 0.0973)))
+    x = add3f(x, dot3(x, add3f(yzx3(x), 33.33)))
+    return fract_f((x.x + x.y) * x.z)
+}
+
+fn noise2(p: V2) -> f32 {
+    let xy: V2 = floor2(p)
+    let f: V2 = fract2(p)
+    let s: V2 = mul2(mul2(f, f), subf2(3.0, mulf2(2.0, f)))
+    return mix(mix(hash2(xy), hash2(add2(xy, v2(1.0, 0.0))), s.x), mix(hash2(add2(xy, v2(0.0, 1.0))),
+        hash2(add2(xy, splat2(1.0))), s.x), s.y)
+}
+
+fn sat(x: f32) -> f32 {
+    return clamp(x, 0.0, 1.0)
+}
+
+fn sq(x: f32) -> f32 {
+    return x * x
+}
+
+fn fifth(x: f32) -> f32 {
+    return x * x * x * x * x
+}
+
+// The light points along axis.xyz. The fourth component stores cos(half angle).
+fn angular(g: Frame, p: V3) -> f32 {
+    return dot3(normalize3(sub3(p, xyz4(g.u.lamp))), xyz4(g.u.axis))
+}
+
+// The lamp ignites as the hand rolls it forward, independently of the
+// carriage. The lens, halo, cast patch and airborne dust share one ramp.
+fn lens_power(g: Frame) -> f32 {
+    if g.u.eye.w == -1.0 {
+        return smooth(0.35, 0.55, box(g.u.box_half, 1).w)
+    }
+    return 1.0
+}
+
+// Projection type and beam optics are independent. Only the visible
+// world changes when the detent passes through its dark position.
+fn inspection_lamp(g: Frame) -> bool {
+    let flag: V4 = box(g.u.box_half, 1)
+    return flag.w > 0.5
+}
+
+// Feather both edges in angle and stop at the far end of the beam.
+fn cone(g: Frame, p: V3) -> f32 {
+    let c: f32 = angular(g, p)
+    if inspection_lamp(g) {
+        let e: f32 = 1.0 - g.u.axis.w
+        return smooth(-0.16, 0.18, (c - g.u.axis.w) / e) * g.u.lamp.w * (1.0 - smooth(9.5, 11.0, distance3(p, xyz4(g.u.lamp))))
+    }
+    let far: f32 = 1.0 - smooth(5.75, 7.40, distance3(p, xyz4(g.u.lamp)))
+    return smooth(g.u.axis.w - 0.005, g.u.axis.w + 0.007, c) * g.u.lamp.w * far
+}

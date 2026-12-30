@@ -1,0 +1,189 @@
+namespace projection
+
+// Shared view, flashlight and five solid blocks. All matrices use WGSL's column-major
+// layout and [0,1] clip depth. The same floats feed bgpu and the Wasm demo.
+@inline fn dot(a:[f32;3], b:[f32;3]) -> f32 {
+    a[0]*b[0]+a[1]*b[1]+a[2]*b[2]
+}
+@inline fn cross(a:[f32;3], b:[f32;3]) -> [f32;3] {
+    [a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]
+}
+@inline fn unit(a:[f32;3]) -> [f32;3] {
+    let r:f32=1.0/std.num.max(0.000001,dot(a,a).sqrt())
+    [a[0]*r,a[1]*r,a[2]*r]
+}
+@inline fn sat(x:f32) -> f32 { std.num.clamp(x,0.0,1.0) }
+@inline fn ramp(a:f32,b:f32,x:f32) -> f32 {
+    let t=sat((x-a)/(b-a))
+    t*t*(3.0-2.0*t)
+}
+
+fn building(i:u64) -> [f32;5] {
+    if i==0 {return [-2.145,-0.486,1.0,1.0,1.0]}
+    if i==1 {return [-2.081,-2.933,0.965,0.815,0.95]}
+    if i==2 {return [0.156,-1.593,0.552,0.552,0.552]}
+    if i==3 {return [-0.766,-0.202,0.565,0.565,0.565]}
+    [0.965,-0.061,0.557,0.557,0.557]
+}
+fn basis(mut g:[f32], k:u64, at:[f32;3], back:[f32;3], f:f32) {
+    let r=unit([back[2],0.0,-back[0]])
+    let v=cross(back,r)
+    let b:f32=42.0/(42.0-0.18)
+    let d:f32= -0.18*b
+    for j in 0..3u64 {
+        g[k+j*4]=r[j]*f; g[k+j*4+1]=v[j]*f
+        g[k+j*4+2]= -b*back[j]; g[k+j*4+3]= -back[j]
+        if k==0 {
+            g[32+j]=r[j]/f; g[36+j]=v[j]/f
+            g[40+j]=at[j]/d; g[44+j]= -back[j]-at[j]*b/d
+        }
+    }
+    g[k+12]= -f*dot(r,at)
+    g[k+13]= -f*dot(v,at)
+    g[k+14]=b*dot(back,at)+d
+    g[k+15]=dot(back,at)
+    if k==0 {g[35]=0.0;g[39]=0.0;g[43]=1.0/d;g[47]= -b/d}
+}
+fn model(mut g:[f32],i:u64,pos:[f32;3],back:[f32;3],roll:f32,scale:f32) {
+    let r=unit([back[2],0.0,-back[0]])
+    let v=cross(back,r)
+    let c=roll.cos()*scale
+    let s=roll.sin()*scale
+    let k=104+i*16
+    for j in 0..3u64 {
+        g[k+j]=r[j]*c+v[j]*s
+        g[k+4+j]=v[j]*c-r[j]*s
+        g[k+8+j]=back[j]*scale
+        g[k+12+j]=pos[j]
+    }
+    g[k+3]=0.0;g[k+7]=0.0;g[k+11]=0.0;g[k+15]=1.0
+}
+
+pub fn stage(mut g:[f32], s:[f32], side:f32, weather:u32, orbit:f32, tilt:f32) -> u32 {
+    if g.len()<416 || s.len()<24 {return 0}
+    // Preserve the short-axis field of view. Project, unproject, particle
+    // footprints and the hand-held torch all use the same lens scales.
+    let aspect=if g[103]>=0.125 && g[103]<=8.0 {g[103]} else {1.0}
+    // In handheld mode the tracked overhead projector is disabled.
+    for j in 392..416u64 {g[j]=0.0}
+    let zoom=1.0+0.118*ramp(1.0,1.58,aspect)+0.061*ramp(1.0,0.52,aspect)
+    let sx=zoom/std.num.max(1.0,aspect)
+    let sy=sx*aspect
+    let trace=s[7]>=4.0
+    let a:f32=(if trace {s[9]} else {0.47+s[9]*1.33})+orbit
+    let el:f32=(if trace {s[10]} else {0.677+s[10]*0.62})+tilt
+    let back:[f32;3]=[a.sin()*el.cos(),el.sin(),a.cos()*el.cos()]
+    let eye:[f32;3]=[0.027*(s[8]*2.0).sin()+12.1*back[0],0.22+12.1*back[1],0.075*s[8].cos()+12.1*back[2]]
+    let lamp:[f32;3]=[s[3]+0.135,s[4]-0.333,s[5]+0.402]
+    if trace {
+        let right=unit([back[2],0.0,-back[0]])
+        let up=cross(back,right)
+        let distance=(s[15]-s[5])/4.331475874
+        for j in 0..3u64 {
+            eye[j]=s[12+j]+s[15]*back[j]
+            lamp[j]=s[12+j]+s[5]*back[j]+distance*(s[3]*right[j]/sx+s[4]*up[j]/sy)
+        }
+    }
+    let axis=unit([s[0]-lamp[0],s[1]-lamp[1],s[2]-lamp[2]])
+    let rear:[f32;3]=[-axis[0],-axis[1],-axis[2]]
+    basis(mut g,0,eye,back,4.331475874)
+    if trace {
+        let c=s[23].cos();let r=s[23].sin()
+        for j in 0..4u64 {
+            let x=g[j*4];let y=g[j*4+1]
+            g[j*4]=c*x+r*y;g[j*4+1]=c*y-r*x
+            let u=g[32+j];let v=g[36+j]
+            g[32+j]=c*u+r*v;g[36+j]=c*v-r*u
+        }
+    }
+    for j in 0..4u64 {
+        g[j*4]*=sx;g[j*4+1]*=sy
+        g[32+j]/=sx;g[36+j]/=sy
+    }
+    basis(mut g,16,lamp,rear,1.841770886)
+    for j in 0..3u64 {g[48+j]=eye[j];g[52+j]=lamp[j];g[56+j]=axis[j]}
+    g[51]=1.0;g[55]=s[6];g[59]=if trace {s[22]} else {0.942420707}
+    g[60]=if s[7]==5.0 {1.0} else if s[7]==6.0 {2.0} else {s[7]}
+    g[61]=s[8];g[62]=side
+    g[63]=if s[7]==6.0 && s[6]>0.0 {1.0} else if s[7]==2.0 && s[6]>0.0 {weather.to_f32()} else {0.0}
+    for i in 0..5u64 {
+        let block=building(i)
+        let k=i*4
+        g[64+k]=block[0];g[65+k]=block[3]*0.5;g[66+k]=block[1];g[67+k]=1.0
+        g[84+k]=block[2]*0.5;g[85+k]=block[3]*0.5;g[86+k]=block[4]*0.5;g[87+k]=0.0
+    }
+    g[95]=sx;g[99]=sy;g[103]=aspect
+    // The spare half-extent component carries the wet surface clock.
+    if trace {g[87]=s[8]*9.0/motion.TAU;g[91]=1.0}
+    let z:[f32;3]=[0.0,0.0,1.0]
+    model(mut g,0,[0.0;3],z,0.0,1.0)
+    let grip:[f32;3]=[lamp[0]-0.602*axis[0],lamp[1]-0.602*axis[1],lamp[2]-0.602*axis[2]]
+    model(mut g,1,grip,rear,if trace {s[11]} else {s[11]-0.26},4.3)
+    let hub:[f32;3]=if trace {[2.01,0.49,-1.26]} else {[-0.992,0.49,1.973]}
+    let normal:[f32;3]=[0.099833417,0.0,0.995004165]
+    model(mut g,7,hub,normal,0.0,1.0)
+    model(mut g,2,hub,normal,-0.5*s[8],1.0)
+    for i in 0..8u64 {
+        let t:f32=i.to_f32()*0.785398163+0.5*s[8]
+        let u:f32=0.42*t.sin()
+        let p:[f32;3]=[hub[0]+u*normal[2]+0.108*normal[0],hub[1]+0.42*t.cos(),hub[2]-u*normal[0]+0.108*normal[2]]
+        model(mut g,10+i,p,normal,0.0,1.0)
+    }
+    model(mut g,3,[s[12],0.0,-0.362],z,0.0,1.0)
+    model(mut g,4,[s[13],0.0,-0.635],[0.0,0.0,-1.0],0.0,1.0)
+    model(mut g,5,[-0.17,0.0,s[14]],[-1.0,0.0,0.0],0.0,1.0)
+    model(mut g,6,[1.32,0.0,s[15]],[1.0,0.0,0.0],0.0,1.0)
+    model(mut g,8,[s[22],0.0,1.235],[0.0,0.0,-1.0],0.0,1.0)
+    model(mut g,9,[s[23],0.0,1.504],z,0.0,1.0)
+    if g[60]==2.0 {districtCars(mut g,s[8]*9.0/motion.TAU)}
+    1
+}
+
+// Intersect the pointer ray with the blocks, the actual toroidal rim and the
+// table. A ray through the centre of the ring can still reach the street.
+pub fn pick(mut out:[f32], g:[f32], x:f32, y:f32) -> u32 {
+    if g.len()<416 || out.len()<3 {return 0}
+    let d:[f32;3]=[0.0;3]
+    for j in 0..3u64 {d[j]=x*g[32+j]+y*g[36+j]+g[44+j]-g[48+j]*g[47]}
+    let ray=unit(d)
+    // A tall viewport includes sky. Keep aiming along the real ray there,
+    // without leaving the previous hit stuck on the handprint or sending
+    // the spring to infinity near the horizon.
+    let reach=(g[48]*g[48]+g[49]*g[49]+g[50]*g[50]).sqrt()+5.5
+    let t=if ray[1]< -0.0001 {std.num.min(reach,-g[49]/ray[1])} else {reach}
+    for i in 0..5u64 {
+        let lo:f32=0.0;let hi:f32=t
+        for j in 0..3u64 {
+            let diff=g[64+4*i+j]-g[48+j]
+            let h=g[84+4*i+j]
+            if ray[j].abs()<0.000001 {if diff.abs()>h {hi= -1.0}}
+            else {
+                let a=(diff-h)/ray[j];let b=(diff+h)/ray[j]
+                lo=std.num.max(lo,std.num.min(a,b))
+                hi=std.num.min(hi,std.num.max(a,b))
+            }
+        }
+        if hi>=lo && lo>0.0 {t=lo}
+    }
+    let p:[f32;3]=[g[48]-g[228],g[49]-g[229],g[50]-g[230]]
+    let near= -dot(p,ray)
+    // Use the same three scaled model axes that reach the GPU. The
+    // survey rim is tilted, and the snow wheel has its own smaller scale.
+    let axis:[f32;3]=[g[224],g[225],g[226]]
+    let scale=dot(axis,axis).sqrt()
+    let radius=scale*0.501
+    if scale>0.0001 && dot(p,p)-near*near<radius*radius {
+        let at:f32=near-radius
+        for _ in 0..32 {
+            if at>=t || at>near+radius {break}
+            let xx=p[0]+at*ray[0];let yy=p[1]+at*ray[1];let zz=p[2]+at*ray[2]
+            let axial=(xx*axis[0]+yy*axis[1]+zz*axis[2])/scale
+            let rr=std.num.max(0.0,xx*xx+yy*yy+zz*zz-axial*axial).sqrt()-0.409*scale
+            let dist=(rr*rr+axial*axial).sqrt()-0.082*scale
+            if dist<0.0002 {t=at;break}
+            at+=dist
+        }
+    }
+    for j in 0..3u64 {out[j]=g[48+j]+ray[j]*t}
+    1
+}

@@ -1,0 +1,118 @@
+namespace projection
+
+// Win64 bgpu-native bridge. Win32 owns the window. The same render passes
+// present to the display or to a BGRA texture for offline film rendering.
+fn address(a:[u64])->u64 needs {Bg} {Bg.addr(a,0,0)}
+fn peek(p:u64)->u64 needs {Bg} {
+    let x:[u64;1]=[0]
+    let _=Bg.read(mut x,p,8)
+    x[0]
+}
+fn word(p:u64)->u64 needs {Bg} {
+    let x:[u64;1]=[0]
+    let _=Bg.read(mut x,p,4)
+    x[0]
+}
+fn resource(id:u64)->u64 needs {Bg} {
+    let r=Bg.find(0,id,10)
+    if r==0 {return 0}
+    Bg.lock(Bg.load(0,r))
+}
+@c_fn("light_ready")
+pub fn ready(status:u32,obj:u64,msg:u64,dest:u64,unused:u64) {
+    provide {Bg} {
+        let result:[u64;1]=[if status==1 {obj} else {0}]
+        let _=Bg.store(dest,result,8)
+    }
+}
+@c_fn("light_map")
+pub fn mapped(status:u32,msg:u64,dest:u64,unused:u64) {
+    provide {Bg} {
+        let result:[u64;1]=[status.to_u64()]
+        let _=Bg.store(dest,result,8)
+    }
+}
+@c_fn("light_error")
+pub fn failed(device:u64,kind:u32,msg:u64,unused:u64,more:u64) {
+    provide {std.Unsafe} {provide {Bg} {
+        let f=Bg.file(c"second-light-error.log",c"ab")
+        if f!=0 {
+            let _=Bg.message(peek(msg),1,peek(msg+8),f)
+            let _=Bg.message(c"\n".as_ptr(),1,1,f)
+            let _=Bg.close(f)
+        }
+    }}
+}
+fn shader(d:u64,id:u64)->u64 needs {Bg} {
+    let code:[u64;4]=[0,2,resource(id),Bg.bytes(0,Bg.find(0,id,10)).to_u64()]
+    let desc:[u64;3]=[address(code),0,0]
+    Bg.shader(d,desc)
+}
+
+// Persistent handle table. 0..9 device and shader handles, 10..19 mesh data,
+// 20..39 textures, 40..59 their views, 60..63 sampling and readback,
+// 64..69 pipelines, 70..75 uniform groups, 77..86 texture groups,
+ // 87..92 moving-body pipelines and groups, 93 output height.
+fn device(mut g:[u64],hwnd:u64,width:u64,height:u64,save:bool)->u8 needs {Bg,Win} {
+    g[0]=Bg.create(0)
+    if g[0]==0 {return 11}
+    if hwnd!=0 {
+        let chain:[u64;4]=[0,5,Win.instance(0),hwnd]
+        let surf:[u64;3]=[address(chain),0,0]
+        g[1]=Bg.surface(g[0],surf)
+        if g[1]==0 {return 12}
+    }
+    let result:[u64;1]=[0]
+    let cb:[u64;5]=[0,3,Bg.ready().raw(),address(result),0]
+    let opt:[u64;4]=[0,0,6<<32,g[1]]
+    let _=Bg.adapter(g[0],opt,cb)
+    g[2]=peek(cb[3])
+    if g[2]==0 {return 13}
+    if hwnd!=0 {
+        let caps:[u64;8]=[0;8]
+        if Bg.caps(g[1],g[2],mut caps)!=1 {return 14}
+        let ok=false
+        for i in 0..caps[2] {if word(caps[3]+4*i)==27 {ok=true}}
+        Bg.freeCaps(caps)
+        if !ok {return 15}
+    }
+    let dev:[u64;18]=[0;18]
+    dev[15]=Bg.error().raw()
+    let _=Bg.device(g[2],dev,cb)
+    g[3]=peek(cb[3])
+    if g[3]==0 {return 16}
+    g[4]=Bg.queue(g[3])
+    g[5]=5
+    g[6]=width;g[93]=height
+    if save {g[7]=((width+63)/64)*256}
+    g[8]=shader(g[3],302)
+    g[9]=shader(g[3],303)
+    if g[8]==0 || g[9]==0 {return 17}
+    if hwnd!=0 {surfaceSize(g)}
+    0
+}
+fn surfaceSize(g:[u64]) needs {Bg} {
+    let cfg:[u64;8]=[0,g[3],27,16,g[6]+(g[93]<<32),0,0,1<<32]
+    Bg.config(g[1],cfg)
+}
+fn release(g:[u64]) needs {Bg} {
+    if g[3]!=0 {let _=Bg.poll(g[3],1,0)}
+    for i in 89..93u64 {if g[i]!=0 {Bg.dropBindGroup(g[i])}}
+    for i in 87..89u64 {if g[i]!=0 {Bg.dropRenderPipeline(g[i])}}
+    for i in 70..87u64 {if g[i]!=0 {Bg.dropBindGroup(g[i])}}
+    for i in 64..70u64 {if g[i]!=0 {Bg.dropRenderPipeline(g[i])}}
+    if g[63]!=0 {Bg.dropBuffer(g[63])}
+    for i in 60..63u64 {if g[i]!=0 {Bg.dropSampler(g[i])}}
+    for i in 20..40u64 {
+        if g[i+20]!=0 {Bg.dropTextureView(g[i+20])}
+        if g[i]!=0 {Bg.dropTexture(g[i])}
+    }
+    for i in 10..14u64 {if g[i]!=0 {Bg.dropBuffer(g[i])}}
+    if g[8]!=0 {Bg.dropShaderModule(g[8])}
+    if g[9]!=0 {Bg.dropShaderModule(g[9])}
+    if g[4]!=0 {Bg.dropQueue(g[4])}
+    if g[3]!=0 {Bg.dropDevice(g[3])}
+    if g[2]!=0 {Bg.dropAdapter(g[2])}
+    if g[1]!=0 {Bg.dropSurface(g[1])}
+    if g[0]!=0 {Bg.dropInstance(g[0])}
+}

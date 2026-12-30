@@ -1,0 +1,106 @@
+namespace projection
+
+@inline priv fn swell(x:f32,y:f32,width:f32)->f32 {
+    let u=sat(1.0-(x*x+y*y)/(width*width))
+    u*u*u
+}
+
+// A jittered patch of raised follicles wraps at the back seam. Avoid
+// the lips and sockets and stretch the bumps along the hanging belly.
+priv fn knobs(u:f32,y:f32,x:f32,face:f32,seed:u32)->f32 {
+    let a=35.0*u
+    let b=(y+6.2)*1.23+1.57*ramp(-6.20,-4.35,y)+0.37*ramp(-4.2,-2.0,y)
+    let ax=a.to_u32()+35
+    let by=b.to_u32()+2
+    let ability=(1.0-ramp(0.14,0.87,face)*ramp(-3.78,-2.82,y))*
+        ramp(-5.97,-4.84,y)*(1.0-ramp(1.98,2.70,y))
+    let value=0.0f32
+    if ability>0.0 {
+        for j in 0..3u32 {
+            for i in 0..3u32 {
+                let id=seed+91*((ax+i-1)%35+35*(by+j-1))
+                if dice(id)<0.31 {continue}
+                let du=i.to_f32()-1.0-(a-a.floor())+0.244+0.513*dice(id+1)
+                let dv=j.to_f32()-1.0-(b-b.floor())+0.246+0.503*dice(id+2)
+                let radius=0.434+0.193*dice(id+3)
+                let top=0.132+0.102*dice(id+4)
+                value+=ability*top*swell(du,dv,radius)
+            }
+        }
+    }
+    if face>0.0 {
+        value+=0.188*swell(x-0.57,y-1.08,0.34)+0.216*swell(x-1.46,y-0.73,0.43)
+        value+=0.165*swell(x-0.54,y-0.32,0.29)+0.114*swell(x-2.54,y-0.93,0.31)
+        value+=0.078*swell(x+1.60,y-0.91,0.26)+0.070*swell(x+2.19,y-1.27,0.30)
+        value+=0.074*swell(x-0.84,y+2.53,0.21)
+    }
+    value
+}
+
+priv fn bodyShell(mut v:[f32],seed:u32,growth:f32) {
+    let tau=6.28318530718f32
+    let p=[0.0f32,-6.03,-2.70]
+    skinPoint(mut v,0,p,0.94,0.0,0.16,0.0)
+    skinJoint(mut v,0,0,0,255)
+    for j in 1..(BODY_LOOPS+1) {
+        let shape=bellyBand(j)
+        let height=shape[0]
+        for k in 0..WIDTH_STEPS {
+            let t=k.to_f32()/WIDTH_STEPS.to_f32()
+            let y=height
+            let a=t*tau
+            let sx=a.sin();let cz=a.cos()
+            let x=shape[1]*sx
+            let d=if cz>=0.0 {shape[3]-shape[2]} else {shape[2]-shape[4]}
+            let z=shape[2]+cz*d*(1.0+(if cz>=0.0 {0.142} else {0.034})*sx*sx)
+            let u=x.abs()
+            let mouth=1.0-ramp(2.86,3.13,u)
+            let lip=0.0f32
+            let occlusion=1.0f32
+            if cz>0.0 {
+                // Pull the ends down. Continue each corner into a cheek
+                // crease, while leaving the middle lip almost horizontal.
+                let band=height+1.24
+                let edge=ramp(3.01,4.74,u)
+                let shift= -0.326*(u*u/9.0)*ramp(1.27,3.06,u)+1.34*edge-0.026*(x*2.11).cos()-0.095
+                let area=ramp(0.15,0.53,cz)*(1.0-ramp(0.13,1.65,band.abs()))
+                y+=shift*area
+                let inner=(1.0-ramp(0.046,0.145,band.abs()))*mouth
+                let cornerCut=(1.0-ramp(0.033,0.161,band.abs()))*(1.0-edge)*ramp(2.86,3.25,u)
+                let dip=swell(u-2.96,band,0.37)
+                z-=area*(0.32*inner+0.18*cornerCut+0.131*dip)
+                lip=area*(0.98*inner+0.39*cornerCut+0.12*dip)
+                occlusion-=area*(0.76*inner+0.30*cornerCut+0.21*dip)
+                // Sink the face behind each globe. The orbit behind the
+                // lash line overlaps this patch instead of piercing the iris.
+                if y>0.03 {
+                    for eye in 0..4u64 {
+                        let at=EYES[eye];let r=GLOBE_SIZE[eye]
+                        let dx=(x-at[0])/r;let dy=(y-at[1])/r
+                        let dist=(dx*dx+dy*dy).sqrt()
+                        // Roll the cheek into the lower lid. Leave the
+                        // cap of the orbit free above the cranium.
+                        let below=ramp(0.16,0.83,-dy)
+                        let wall=at[2]+r*(SOCKET_AXIS[eye]*dx+
+                            0.124+1.39*below-0.37*dx*dx)
+                        let width=(1.0-ramp(0.80,1.34,dist))*ramp(0.03,0.37,cz)
+                        z+=(std.num.min(z,wall)-z)*width
+                        occlusion-=0.107*(1.0-ramp(0.74,1.33,dist))
+                    }
+                }
+            }
+            let bump=knobs(t,height,x,cz,seed)*growth
+            let wobble=0.023*(a*7.0+height*2.7).sin()*(a*3.0-height*1.62).cos()*ramp(-5.88,-3.91,height)
+            let rise=bump+wobble
+            let root=4.0*sat(bump*5.66)*(1.0-sat(bump*5.66))
+            occlusion-=0.079*root
+            let pos=[x+sx*rise,y+rise*(0.32*sat(height-1.0)-0.25*sat(-height-4.16)),z+cz*rise]
+            let i=1+(j-1)*WIDTH_STEPS+k
+            let pigment=0.039+1.03*bump+0.12*root+0.046*(height*3.0+a*8.0).sin()
+            skinPoint(mut v,i,pos,occlusion,lip,pigment,0.0)
+            spineWeights(mut v,i,y,cz)
+        }
+    }
+    skinPoint(mut v,BODY_COUNT-1,[0.0,2.63,-0.46],1.0,0.0,0.0,0.0)
+    skinJoint(mut v,BODY_COUNT-1,0,4,255)
+}

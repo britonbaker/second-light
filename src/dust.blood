@@ -1,0 +1,37 @@
+namespace shade
+
+// Drifting specks in world space. The stage and the flashlight can both occlude them.
+fn dust(g: Frame, id: u32, instance_id: u32) -> Spark {
+    let i: f32 = f_from_u(instance_id)
+    let w: f32 = hash2(v2(i, 6.0))
+    let a: f32 = hash2(v2(i, 7.0))
+    let t: f32 = 6.283185 * a + g.u.options.y
+    let anchor: V3 = v3(hash2(v2(i, 2.0)) * 5.0 - 1.84, hash2(v2(i, 4.0)) * 2.54 + 0.11,
+        hash2(v2(i, 5.0)) * 5.3 - 1.6)
+    let p: V3 = add3(anchor, v3(0.08 * cos_f(t), 0.102 * sin_f(t), 0.067 * sin_f(t * 2.0 + w * 2.0)))
+    let rel: V3 = sub3(p, xyz4(g.u.lamp))
+    let z: f32 = dot3(rel, xyz4(g.u.axis))
+    let r: f32 = length3(sub3(rel, mulf3(z, xyz4(g.u.axis))))
+    let radius: f32 = 0.145 + 0.365 * z
+    if inspection_lamp(g) {
+        radius = 0.148 + z * sqrt_f(1.0 - g.u.axis.w * g.u.axis.w) / g.u.axis.w
+    }
+    let edge: f32 = 1.0 - smooth(0.70, 0.98, r / max_f(0.1, radius))
+    let amount: f32 = step_at(0.0, z) * edge * g.u.lamp.w * (0.21 + 0.79 * pow_f(w, 4.0)) * 0.4 / (0.49 + z * z)
+    let vertex: V2 = sub2f(mul2f(v2(f_from_u((id << 1u32) & 2u32), f_from_u(id & 2u32)), 2.0), 1.0)
+    let clip: V4 = project(g.u.vp, join3f(p, 1.0))
+    let offset: V2 = mul2(mul2(vertex, v2(box(g.u.box_half, 2).w, box(g.u.box_half, 3).w)), splat2(0.011 + 0.028 * w * w))
+    return make_spark(add4(clip, join2ff(offset, 0.0, 0.0)), vertex, p, amount)
+}
+
+fn mote(g: Frame, v: Spark) -> V4 {
+    if g.u.eye.w < 0.0 {
+        return killed()
+    }
+    let a: f32 = dot2(v.xy, v.xy)
+    if v.amount < 0.0005 || a > 1.0 {
+        return killed()
+    }
+    let vis: f32 = visibility(g, v.world, splat3(0.0))
+    return join3f(mul3f(mul3f(mul3f(v3(1.0, 0.96, 0.88), v.amount), vis), pow_f(1.0 - a, 2.1)), 0.0)
+}

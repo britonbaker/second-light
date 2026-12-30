@@ -1,0 +1,105 @@
+namespace shade
+
+// All math runs on f32. The CPU sees values in ordinary Blood records.
+// The GPU backend writes the equivalent shader interfaces from these records.
+@derive(Copy)
+struct V2 { x: f32, y: f32 }
+@derive(Copy)
+struct V3 { x: f32, y: f32, z: f32 }
+@derive(Copy)
+struct V4 { x: f32, y: f32, z: f32, w: f32 }
+@derive(Copy)
+struct PairBool { x: bool, y: bool }
+@derive(Copy)
+struct Dim { x: u32, y: u32 }
+@derive(Copy)
+struct M2 { a: V2, b: V2 }
+@derive(Copy)
+struct M4 { cols: [V4; 4] }
+struct A4 { items: [V4; 5] }
+struct Models { items: [M4; 18] }
+
+struct Globals {
+    vp: M4
+    light_vp: M4
+    inv_vp: M4
+    eye: V4
+    lamp: V4
+    axis: V4
+    options: V4
+    box_center: A4
+    box_half: A4
+    model: Models
+    projector: V4
+    slide_axis: V4
+    slide_vp: M4
+}
+
+@derive(Copy)
+struct Input {
+    pos: V4
+    nor: V4
+    uv: V4
+    color: V4
+}
+
+struct Vary {
+    pixel: V4
+    pos: V3
+    normal: V3
+    uv: V4
+    color: V4
+    kind: u32
+    local_pos: V3
+}
+
+@derive(Copy)
+struct Fall {
+    pos: V4
+    settings: V4
+}
+
+@derive(Copy)
+struct Spark {
+    clip: V4
+    xy: V2
+    world: V3
+    amount: f32
+}
+
+@derive(Copy)
+struct Flurry {
+    clip: V4
+    uv: V2
+    p: V3
+    settings: V4
+    focus: V2
+}
+
+@derive(Copy)
+struct FullVary {
+    pixel: V4
+    uv: V2
+}
+
+// Textures and derivatives are provided by the GPU. The CPU harness supplies
+// linear texels, mip levels, and the two UV differences of a pixel quad.
+struct Mip { size: Dim, pixels: Vec<V4> }
+struct Texture { levels: Vec<Mip>, tiled: bool }
+struct Falls { items: Vec<Fall> }
+struct Frame {
+    u: Globals
+    falls: Falls
+    shadow: Texture
+    slide_shadow: Texture
+    atlas: Texture
+    paint: Texture
+    grip: Texture
+    button_tex: Texture
+    tracks: Texture
+    src: Texture
+    near_glow: Texture
+    far_glow: Texture
+    dx: V2
+    dy: V2
+}

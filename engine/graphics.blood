@@ -1,0 +1,205 @@
+namespace projection
+
+// Bindings, attachments and render bundles survive between frames. Only
+// an actual quality change re-records them. Pass 7 points at a new swap
+// texture for every submission. No object owns that texture between frames.
+priv fn bind(out:u32,layout:u32,values:[u32]) needs {Host} {
+    listOf(LIST,[])
+    for j in 0..values.len() {
+        Host.object(ENTRY);setNum(ENTRY,b"binding",j.to_f64())
+        let slot=values[j]
+        if slot==GLOBALS || slot==FLAKES {
+            Host.object(PARAM);Host.set(PARAM,b"buffer",slot)
+            Host.set(ENTRY,b"resource",PARAM)
+        } else {Host.set(ENTRY,b"resource",slot)}
+        invoke(0,LIST,b"push",[ENTRY])
+    }
+    Host.object(OBJ);Host.set(OBJ,b"layout",layout);Host.set(OBJ,b"entries",LIST)
+    invoke(out,DEVICE,b"createBindGroup",[OBJ])
+}
+priv fn initSurface()->bool needs {Host} {
+    Host.text(TEMP,b"webgpu");invoke(SURFACE,CANVAS,b"getContext",[TEMP])
+    if !Host.ok(SURFACE) {return false}
+    Host.object(OBJ);Host.set(OBJ,b"device",DEVICE);Host.set(OBJ,b"format",FORMAT)
+    if IN_STUDIO {setNum(OBJ,b"usage",17.0)}
+    setText(OBJ,b"alphaMode",b"opaque");invoke(0,SURFACE,b"configure",[OBJ])
+    bind(UNIFORM,WORLD,[GLOBALS])
+    Host.object(OBJ)
+    setText(OBJ,b"magFilter",b"linear");setText(OBJ,b"minFilter",b"linear")
+    setText(OBJ,b"mipmapFilter",b"linear")
+    invoke(SMOOTH,DEVICE,b"createSampler",[OBJ])
+    setText(OBJ,b"addressModeU",b"repeat");setText(OBJ,b"addressModeV",b"repeat")
+    invoke(REPEAT,DEVICE,b"createSampler",[OBJ])
+    setText(OBJ,b"addressModeU",b"clamp-to-edge");setText(OBJ,b"addressModeV",b"clamp-to-edge")
+    setText(OBJ,b"compare",b"less-equal");invoke(COMPARE,DEVICE,b"createSampler",[OBJ])
+    true
+}
+priv fn target(index:u32,width:u32,height:u32,format:u32,samples:u32) needs {Host} {
+    dimensions(width,height)
+    Host.object(OBJ);Host.set(OBJ,b"size",SIZE);Host.set(OBJ,b"format",format)
+    setNum(OBJ,b"sampleCount",samples.to_f64())
+    setNum(OBJ,b"usage",if samples==1 {20.0} else {16.0})
+    invoke(RESOURCE+index,DEVICE,b"createTexture",[OBJ])
+    invoke(VIEW+index,RESOURCE+index,b"createView",[])
+}
+priv fn freeTargets() needs {Host} {
+    for i in 0..10u32 {
+        if Host.ok(RESOURCE+i) {invoke(0,RESOURCE+i,b"destroy",[])}
+    }
+    Host.drop(PASS_DESC,GROUP+10)
+}
+priv fn passFor(index:u32,view:u32,resolve:u32,depth:u32) needs {Host} {
+    let out=PASS_DESC+index
+    Host.object(out)
+    if index==0 || index==8 {listOf(LIST,[])}
+    else {
+        Host.object(COLOR)
+        if view!=0 {Host.set(COLOR,b"view",view)} else {Host.copy(LAST_COLOR,COLOR)}
+        if resolve!=0 {
+            Host.set(COLOR,b"resolveTarget",resolve)
+            setText(COLOR,b"storeOp",b"discard")
+        } else {setText(COLOR,b"storeOp",b"store")}
+        setText(COLOR,b"loadOp",b"clear")
+        // Only the HDR scene stores view distance in alpha. Empty rays
+        // reach the far plane, so haze continues above the floor horizon.
+        if index==1 {Host.val(TEMP,42.0);listOf(LIST,[ZERO,ZERO,ZERO,TEMP])}
+        else {listOf(LIST,[ZERO,ZERO,ZERO,ONE])}
+        Host.set(COLOR,b"clearValue",LIST)
+        listOf(LIST,[COLOR])
+    }
+    Host.set(out,b"colorAttachments",LIST)
+    if depth!=0 {
+        Host.object(PARAM);Host.set(PARAM,b"view",depth)
+        Host.set(PARAM,b"depthClearValue",ONE)
+        setText(PARAM,b"depthLoadOp",b"clear")
+        if index==0 || index==8 {setText(PARAM,b"depthStoreOp",b"store")}
+        else {setText(PARAM,b"depthStoreOp",b"discard")}
+        Host.set(out,b"depthStencilAttachment",PARAM)
+    }
+}
+priv fn execute(words:[u32],start:u32,limit:u32)->bool needs {Host} {
+    let i=start.to_u64()
+    while i<limit.to_u64() {
+        let w=words[i];i+=1
+        let kind=w>>24
+        let arg=w&0xffffff
+        if kind==1 {
+            invoke(PASS,ENCODER,b"beginRenderPass",[PASS_DESC+arg])
+        } else if kind==2 {
+            invoke(0,PASS,b"executeBundles",[BUNDLE+arg])
+        } else if kind==3 {
+            invoke(0,PASS,b"setPipeline",[PIPE+arg])
+            invoke(0,PASS,b"setBindGroup",[ZERO,UNIFORM])
+            if arg!=0 {invoke(0,PASS,b"setBindGroup",[ONE,GROUP+arg])}
+            if arg<2 {
+                invoke(0,PASS,b"setVertexBuffer",[ZERO,VERTICES])
+                invoke(0,PASS,b"setIndexBuffer",[INDICES,U32_FORMAT])
+            }
+        } else if kind==7 {
+            // Same groups and vertex layout. Only Wide needs premultiplied coverage.
+            invoke(0,PASS,b"setPipeline",[WIDE_PIPE+arg])
+        } else if kind==4 {
+            Host.val(COUNT,words[i].to_f64());Host.val(FIRST,words[i+1].to_f64());i+=2
+            if arg==0 {invoke(0,PASS,b"drawIndexed",[COUNT,ONE,FIRST])}
+            else {
+                // firstInstance 1 selects the carriage view in the same vertex shader.
+                // This is recorded once per resize, outside the frame loop.
+                listOf(ARGUMENTS,[COUNT,ONE,FIRST,ZERO])
+                invoke(0,ARGUMENTS,b"push",[ONE])
+                if !Host.attempt(0,PASS,b"drawIndexed",ARGUMENTS) {return false}
+                Host.copy(ARGUMENTS,0)
+            }
+        } else if kind==5 {
+            Host.val(COUNT,arg.to_f64());invoke(0,PASS,b"draw",[THREE,COUNT])
+        } else if kind==6 {invoke(0,PASS,b"end",[])}
+        else {return false}
+    }
+    i==limit.to_u64()
+}
+priv fn recordBundles(plan:[u32],samples:u32)->bool needs {Host} {
+    for j in 0..plan[14].to_u64() {
+        Host.object(OBJ)
+        if j==0 || j==9 {listOf(LIST,[])}
+        else if j==8 {listOf(LIST,[FORMAT])}
+        else {listOf(LIST,[HDR])}
+        Host.set(OBJ,b"colorFormats",LIST)
+        if j<3 || j==9 {
+            Host.set(OBJ,b"depthStencilFormat",DEPTH)
+            if j==1 || j==2 {setNum(OBJ,b"sampleCount",samples.to_f64())}
+        }
+        invoke(PASS,DEVICE,b"createRenderBundleEncoder",[OBJ])
+        if !execute(plan,plan[j],plan[j+1]) {return false}
+        invoke(RESULT,PASS,b"finish",[])
+        listOf(BUNDLE+j.to_u32(),[RESULT])
+    }
+    true
+}
+priv fn rebuild(mut s:Session)->bool needs {Host} {
+    freeTargets()
+    if recipe(mut s.plan,s.info,mut s.cache)==0 {return false}
+    let width=s.c[91].to_u32();let height=s.c[92].to_u32();let samples=s.c[36].to_u32()
+    setNum(CANVAS,b"width",width.to_f64());setNum(CANVAS,b"height",height.to_f64())
+    selectPrograms(mut s,samples)
+    target(0,s.c[37].to_u32(),s.c[37].to_u32(),DEPTH,1)
+    target(9,s.c[37].to_u32(),s.c[37].to_u32(),DEPTH,1)
+    target(1,width,height,DEPTH,samples)
+    if samples>1 {target(2,width,height,HDR,samples)}
+    target(3,width,height,HDR,1)
+    let scene=VIEW+3
+    let blur=VIEW+4
+    bind(GROUP+1,MATERIAL,[VIEW,COMPARE,MAP,MAP+3,MAP+1,MAP+2,REPEAT,MAP+4,FLAKES,VIEW+9])
+    Host.copy(GROUP+2,GROUP+1);Host.copy(GROUP+3,GROUP+1)
+    passFor(0,0,0,VIEW)
+    passFor(8,0,0,VIEW+9)
+    if samples>1 {passFor(1,VIEW+2,scene,VIEW+1)}
+    else {passFor(1,scene,0,VIEW+1)}
+    for i in 0..s.plan[11] {
+        target(4+i,std.num.max(1u32,width>>(i+1)),std.num.max(1u32,height>>(i+1)),HDR,1)
+        bind(GROUP+4+i,POST,[blur+i-1,SMOOTH,scene,scene])
+        passFor(2+i,blur+i,0,0)
+    }
+    bind(GROUP+9,POST,[scene,SMOOTH,blur+s.plan[12],blur+s.plan[13]])
+    passFor(2+s.plan[11],0,0,0)
+    if !recordBundles(s.plan,samples) {return false}
+    Host.drop(OBJ,SWAP+1)
+    s.revision=s.c[47].to_u32()
+    true
+}
+// Deterministic capture API. A recording client may seek with
+// projection_step, then submit the same render path as the live display.
+@export("web_submit")
+pub fn present(mut s:Session)->u32 needs {Host} {
+    if s.mode!=1 || !submit(mut s) {return 0}
+    1
+}
+priv fn submit(mut s:Session)->bool needs {Host} {
+    if s.revision!=s.c[47].to_u32() && !rebuild(mut s) {return false}
+    s.flakes=webDraw(mut s.drops,mut s.cache,s.data,s.c[38].to_u32(),s.seeds)
+    let n=s.cache[83].to_u64()
+    if s.cache[87]!=0 {
+        widePose(mut s.drops,s.data[67])
+        n=WIDE_JOINTS*16
+    }
+    if n!=0 {
+        Host.floats(CHUNK,s.drops[..n])
+        invoke(0,QUEUE,b"writeBuffer",[FLAKES,ZERO,CHUNK])
+    }
+    // Recorder samples already integrate the crossing over time. Live
+    // play projects a single 0.704-frame shutter along the same lane.
+    let weather=s.data[63]
+    if !IN_STUDIO && s.cache[87]!=0 && s.data[51]<0.0 {s.data[63]= -WIDE_SPEED*0.704/24.0}
+    Host.floats(CHUNK,s.data)
+    invoke(0,QUEUE,b"writeBuffer",[GLOBALS,ZERO,CHUNK])
+    s.data[63]=weather
+    invoke(SWAP,SURFACE,b"getCurrentTexture",[]);invoke(RESULT,SWAP,b"createView",[])
+    Host.set(LAST_COLOR,b"view",RESULT)
+    invoke(ENCODER,DEVICE,b"createCommandEncoder",[])
+    if !execute(s.cache,96,s.cache[82]) {return false}
+    if IN_STUDIO {emitSample(s)}
+    invoke(RESULT,ENCODER,b"finish",[])
+    listOf(LIST,[RESULT])
+    invoke(0,QUEUE,b"submit",[LIST])
+    Host.set(LAST_COLOR,b"view",0);Host.copy(LIST,0);Host.copy(CHUNK,0)
+    Host.drop(ENCODER,SWAP+1)
+    true
+}

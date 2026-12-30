@@ -1,0 +1,172 @@
+namespace projection
+
+// Named audio slots. Voices can finish after a fade or after slot reuse.
+// A generation in every completion tag prevents a stale disconnect.
+priv const NODE:u32=244
+priv const LEVEL:u32=260
+priv const NOW:u32=276
+priv const UNTIL:u32=277
+priv const AMP:u32=278
+priv const AT:u32=279
+priv const PARAMETER:u32=280
+
+priv fn audioTime(playing:u32,origin:f64)->f32 needs {Host} {
+    if playing==0 || !Host.ok(CONTEXT) || !typeIs(CONTEXT,b"state",b"running") {return -1.0}
+    (Host.number(CONTEXT,b"currentTime")-origin).to_f32()
+}
+priv fn audioStatus(mut s:Session,blocked:f32) needs {Host} {
+    if s.c[87]==blocked {return}
+    s.c[87]=blocked
+    invalidate(mut s.c,s.player,false)
+    if s.mode==1 {let _=paint(mut s)}
+}
+priv fn unlock(mut s:Session) needs {Host} {
+    if s.media==0 || s.media==4 {return}
+    if !Host.ok(CONTEXT) {
+        Host.object(ITEM);setText(ITEM,b"latencyHint",b"interactive")
+        if !construct(CONTEXT,SOUND_API,[ITEM]) {audioStatus(mut s,1.0);return}
+        onEvent(CONTEXT,b"statechange",47,0)
+        invoke(BUS,CONTEXT,b"createGain",[])
+        Host.get(TEMP,CONTEXT,b"destination");invoke(0,BUS,b"connect",[TEMP])
+        Host.get(GAIN,BUS,b"gain");setNum(GAIN,b"value",s.c[68].to_f64())
+        for k in 0..TRACK_COUNT {
+            if Host.ok(PENDING_PCM+k) {prepareBuffer(k)}
+        }
+    }
+    if !typeIs(CONTEXT,b"state",b"running") {
+        if attempt(TEMP,CONTEXT,b"resume",[]) {then(TEMP,47,0,48)}
+        else {audioStatus(mut s,1.0)}
+    } else if s.c[87]!=0.0 {audioStatus(mut s,0.0)}
+}
+priv fn closeAudio(mut s:Session) needs {Host} {
+    s.media=4
+    disposeJob()
+    if Host.ok(NEXT_TIMER) {invoke(0,REALM,b"clearTimeout",[NEXT_TIMER])}
+    if Host.ok(CONTEXT) {
+        invoke(TEMP,CONTEXT,b"close",[]);ignoreRejection(TEMP)
+    }
+    s.playing=0;s.voice=0;s.shots=0;s.mask=0;s.ready=0;s.steps=0;s.stepKind=0
+    Host.drop(MIX,PARAMETER+1)
+}
+priv fn detach(mut s:Session,i:u32) needs {Host} {
+    if !Host.ok(NODE+i) {return}
+    invoke(0,NODE+i,b"disconnect",[]);invoke(0,LEVEL+i,b"disconnect",[])
+    Host.copy(NODE+i,0);Host.copy(LEVEL+i,0)
+    let bit=1u32<<i
+    if s.mask&bit!=0 {s.mask^=bit;s.shots-=1}
+    if s.voice==1+i {s.voice=0;s.playing=0}
+    if s.steps==1+i {s.steps=0;s.stepKind=0}
+}
+priv fn voiceSlot(mut s:Session)->u32 needs {Host} {
+    for i in 0..16u32 {if !Host.ok(NODE+i) {return i}}
+    // Only possible when many events arrive within one fade interval.
+    let victim=if s.voice==1 {1u32} else {0u32}
+    invoke(0,NODE+victim,b"stop",[])
+    detach(mut s,victim)
+    victim
+}
+priv fn playVoice(mut s:Session,k:u32,looping:bool,offset:f32,fade:f32) needs {Host} {
+    if k>=TRACK_COUNT || !Host.ok(BUFFER+k) {return}
+    let i=voiceSlot(mut s)
+    let t=Host.number(CONTEXT,b"currentTime")
+    Host.val(NOW,t);Host.val(AT,offset.to_f64())
+    invoke(NODE+i,CONTEXT,b"createBufferSource",[])
+    invoke(LEVEL+i,CONTEXT,b"createGain",[])
+    Host.set(NODE+i,b"buffer",BUFFER+k);setFlag(NODE+i,b"loop",looping)
+    if looping && k==2 && s.c[79]!=0.0 {
+        let span=roomSpan(s.c[79].to_u32())
+        setNum(NODE+i,b"loopStart",span[0].to_f64())
+        setNum(NODE+i,b"loopEnd",span[1].to_f64())
+    }
+    invoke(0,NODE+i,b"connect",[LEVEL+i]);invoke(0,LEVEL+i,b"connect",[BUS])
+    if fade>0.0 {
+        Host.get(AMP,LEVEL+i,b"gain");Host.val(UNTIL,t+fade.to_f64())
+        invoke(0,AMP,b"setValueAtTime",[ZERO,NOW])
+        invoke(0,AMP,b"linearRampToValueAtTime",[ONE,UNTIL])
+    }
+    s.generation[i.to_u64()]=(s.generation[i.to_u64()]+1)&0x0fffffff
+    let token=(s.generation[i.to_u64()]<<4)|i
+    Host.callback(SUCCESS,45,token);Host.set(NODE+i,b"onended",SUCCESS)
+    if k>=8 {
+        // A stalled animation clock must never let the next take play.
+        Host.val(AT,(s.c[78]+offset).to_f64())
+        Host.val(UNTIL,(FOOT_SECONDS-offset).to_f64())
+        invoke(0,NODE+i,b"start",[NOW,AT,UNTIL])
+    } else {invoke(0,NODE+i,b"start",[NOW,AT])}
+    if looping {
+        s.voice=i+1;s.playing=k+1;s.origin=t-offset.to_f64()
+    } else if k>=8 {
+        s.steps=i+1;s.stepKind=k
+    } else {
+        s.mask|=1u32<<i;s.shots+=1
+    }
+}
+priv fn fadeOut(i:u32,t:f64,c:[f32]) needs {Host} {
+    Host.get(AMP,LEVEL+i,b"gain");Host.val(NOW,t)
+    invoke(0,AMP,b"cancelScheduledValues",[NOW]);Host.get(PARAMETER,AMP,b"value")
+    invoke(0,AMP,b"setValueAtTime",[PARAMETER,NOW])
+    Host.val(UNTIL,t+c[71].to_f64());invoke(0,AMP,b"linearRampToValueAtTime",[ZERO,UNTIL])
+    Host.val(UNTIL,t+c[74].to_f64());invoke(0,NODE+i,b"stop",[UNTIL])
+}
+priv fn applySound(mut s:Session) needs {Host} {
+    let steps=s.c[76].to_u32()
+    if (s.c[75]==0.0 && s.stepKind==steps) || !Host.ok(CONTEXT) {return}
+    let t=Host.number(CONTEXT,b"currentTime")
+    if s.c[73]!=0.0 {
+        Host.val(NOW,t);Host.val(AMP,s.c[68].to_f64());Host.val(UNTIL,s.c[72].to_f64())
+        invoke(0,GAIN,b"setTargetAtTime",[AMP,NOW,UNTIL])
+    }
+    if s.c[67]!=0.0 && s.mask!=0 {
+        for i in 0..16u32 {
+            if s.mask&(1u32<<i)!=0 {fadeOut(i,t,s.c)}
+        }
+        s.mask=0;s.shots=0
+    }
+    if s.c[65]!=0.0 {
+        if s.voice!=0 {fadeOut(s.voice-1,t,s.c)}
+        s.voice=0;s.playing=0
+        if s.c[65]==1.0 {playVoice(mut s,s.c[64].to_u32(),true,s.c[69],s.c[70])}
+    }
+    if s.c[66]>=0.0 {playVoice(mut s,s.c[66].to_u32(),false,0.0,0.0)}
+    if steps!=s.stepKind {
+        if s.steps!=0 {fadeOut(s.steps-1,t,s.c)}
+        s.steps=0;s.stepKind=0
+        if steps!=0 {playVoice(mut s,steps,false,s.c[77],0.009)}
+    }
+}
+priv fn soundEvent(mut s:Session,code:u32,tag:u32)->u32 needs {Host} {
+    if code==40 || (code>=50 && code<50+TRACK_COUNT) {return produce(code)}
+    if (code==47 || code==48) && Host.ok(CONTEXT) {
+        if typeIs(CONTEXT,b"state",b"running") {audioStatus(mut s,0.0)}
+        else if code==48 {audioStatus(mut s,1.0)}
+    }
+    if code==46 && ((s.media==1 && tag==0) || (s.media==2 && s.ready<TRACK_COUNT && tag==s.ready+1)) {
+        switchLocal(mut s)
+    }
+    else if code==41 && s.media==1 {
+        Host.val(TEMP,40.0);listOf(JOB_DATA,[MODULE,TEMP])
+        if attempt(0,JOB,b"postMessage",[JOB_DATA]) {s.media=2;watchMix(1)}
+        else {switchLocal(mut s)}
+        Host.copy(JOB_DATA,0)
+    } else if code==41 && s.media==2 {
+        Host.get(MIX,ARG,b"data")
+        if Host.ok(MIX) {
+            let count=s.ready
+            acceptMix(mut s)
+            // The handshake only promises work. Renew the deadline only
+            // after accepting a new buffer, never on duplicate messages.
+            if s.ready==TRACK_COUNT {disposeJob()}
+            else if s.ready>count {watchMix(s.ready+1)}
+        }
+        else if s.ready==TRACK_COUNT {disposeJob()}
+        else {switchLocal(mut s)}
+    } else if code==42 {
+        invoke(0,ARG,b"preventDefault",[])
+        if (s.media==1 || s.media==2) && s.ready<TRACK_COUNT {switchLocal(mut s)}
+    } else if code==43 {localMix(mut s)}
+    else if code==45 {
+        let i=tag&15
+        if s.generation[i.to_u64()]==tag>>4 {detach(mut s,i)}
+    }
+    0
+}

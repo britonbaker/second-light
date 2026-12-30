@@ -1,0 +1,138 @@
+namespace projection
+
+// Consume the same Blood draw plan as the WebGPU front end. Bundles are
+// small immutable word spans in this host, with no window-system objects.
+struct Stage {
+    saved:[f32;32],pose:[f32;24],data:[f32;416],cache:[u32;176],
+    plan:[u32;128],seeds:[f32;124800],drops:[f32;67200],control:[f32;160]
+}
+fn nativeCommands(g:[u64],pass:u64,b:[u32],offset:u64,end:u64)->bool needs {Bg} {
+    let i=offset
+    while i<end {
+        let k=b[i]>>24;let arg=(b[i]&16777215).to_u64();i+=1
+        if k==3 {
+            let id=std.num.min(arg,if arg==9 {5u64} else {4u64})
+            Bg.usePipeline(pass,g[64+id])
+            Bg.group(pass,0,g[70+id],0,0)
+            if arg>0 {Bg.group(pass,1,g[if arg==9 {86u64} else {76+arg}],0,0)}
+            if arg<2 {
+                Bg.vertices(pass,0,g[11],0,g[18])
+                Bg.indexBuffer(pass,g[12],2,0,g[19])
+            }
+        } else if k==7 {
+            Bg.usePipeline(pass,g[87+arg])
+            Bg.group(pass,0,g[89+arg],0,0)
+            Bg.group(pass,1,g[91+arg],0,0)
+        } else if k==4 && i+1<end {
+            Bg.drawIndexed(pass,b[i],1,b[i+1],0,arg.to_u32());i+=2
+        } else if k==5 {
+            Bg.draw(pass,3,arg.to_u32(),0,0)
+        } else {return false}
+    }
+    true
+}
+fn encodeNative(g:[u64],encoder:u64,view:u64,b:[u32],plan:[u32])->bool needs {Bg} {
+    let i=96u64
+    let last=b[82].to_u64()
+    while i<last {
+        if b[i]>>24!=1 {return false}
+        let index=(b[i]&16777215).to_u64();i+=1
+        let z:[u64;6]=[0,g[40],0x100000002,0x3f800000,0,0]
+        let desc:[u64;8]=[0,0,0,0,0,address(z),0,0]
+        let color:[u64;9]=[0,g[42],0xffffffff,g[43],0x200000002,0,0,0,0x4045000000000000]
+        if index==8 {z[1]=g[56]}
+        else if index>0 {
+            desc[3]=1;desc[4]=address(color);z[1]=g[41];z[2]=0x200000002
+        }
+        if index>=2 && index!=8 {
+            desc[5]=0;color[3]=0;color[4]=0x100000002;color[8]=0x3ff0000000000000
+            color[1]=if index==7 {view} else {g[42+index]}
+        }
+        let pass=Bg.begin(encoder,desc)
+        if pass==0 {return false}
+        let ok=true
+        if b[i]>>24==2 {
+            let slot=(b[i]&16777215).to_u64();i+=1
+            ok=nativeCommands(g,pass,plan,plan[slot].to_u64(),plan[slot+1].to_u64())
+        } else {
+            let start=i
+            while i<last && b[i]>>24!=6 {i+=if b[i]>>24==4 {3u64} else {1u64}}
+            ok=nativeCommands(g,pass,b,start,i)
+        }
+        Bg.end(pass);Bg.dropRenderPassEncoder(pass)
+        if !ok || i>=last || b[i]>>24!=6 {return false}
+        i+=1
+    }
+    i==last
+}
+fn frameNative(g:[u64],mut scene:Stage,view:u64)->bool needs {Bg} {
+    let encoder=Bg.encoder(g[3],0)
+    if encoder==0 {return false}
+    defer Bg.dropCommandEncoder(encoder)
+    let _=webDraw(mut scene.drops,mut scene.cache,scene.data,7800,scene.seeds)
+    let length=scene.cache[83].to_u64()
+    let sky=scene.data[63]
+    if scene.cache[87]!=0 {
+        widePose(mut scene.drops,scene.data[67])
+        length=WIDE_JOINTS*16
+        if scene.data[51]<0.0 {scene.data[63]= -WIDE_SPEED*0.704/24.0}
+    }
+    Bg.write(g[4],g[10],0,scene.data,1664)
+    scene.data[63]=sky
+    if length>0 {Bg.write(g[4],g[13],0,scene.drops,length*4)}
+    if !encodeNative(g,encoder,view,scene.cache,scene.plan) {return false}
+    if g[7]>0 && g[63]!=0 {
+        let from:[u64;4]=[g[30],0,0,1]
+        let dest:[u64;3]=[0,g[7]+(g[93]<<32),g[63]]
+        let size:[u64;2]=[g[6]+(g[93]<<32),1]
+        Bg.copy(encoder,from,dest,size)
+    }
+    let cmd:[u64;1]=[Bg.finish(encoder,0)]
+    if cmd[0]==0 {return false}
+    Bg.submit(g[4],1,cmd)
+    Bg.dropCommandBuffer(cmd[0])
+    true
+}
+fn writeBytes(p:u64,len:u64)->bool needs {Bg} {
+    let h=Bg.output(-11)
+    let written:[u32;1]=[0]
+    let off:u64=0
+    while off<len {
+        if Bg.send(h,p+off,(len-off).to_u32(),mut written,0)==0 || written[0]==0 {return false}
+        off+=written[0].to_u64()
+    }
+    true
+}
+fn readback(g:[u64])->bool needs {Bg} {
+    let n=g[7]*g[93]
+    let result:[u64;1]=[0]
+    let cb:[u64;5]=[0,3,Bg.mapped().raw(),address(result),0]
+    let _=Bg.map(g[63],1,0,n,cb)
+    let _=Bg.poll(g[3],1,0)
+    if peek(cb[3])!=1 {return false}
+    defer Bg.unmap(g[63])
+    let p=Bg.range(g[63],0,n)
+    if p==0 {return false}
+    if g[7]==g[6]*4 {return writeBytes(p,n)}
+    for i in 0..g[93] {
+        if !writeBytes(p+i*g[7],g[6]*4) {return false}
+    }
+    true
+}
+fn drawNative(g:[u64],mut scene:Stage)->u8 needs {Bg} {
+    if g[1]!=0 {
+        let next:[u64;3]=[0;3]
+        Bg.acquire(g[1],mut next)
+        if next[1]==0 {surfaceSize(g);return 0}
+        defer Bg.dropTexture(next[1])
+        let view=Bg.view(next[1],0)
+        let ok=frameNative(g,mut scene,view)
+        Bg.dropTextureView(view)
+        if !ok {return 61}
+        if Bg.present(g[1])!=1 {surfaceSize(g)}
+    } else {
+        if !frameNative(g,mut scene,g[50]) {return 62}
+        if g[7]!=0 && !readback(g) {return 63}
+    }
+    0
+}

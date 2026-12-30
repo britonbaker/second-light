@@ -1,0 +1,105 @@
+namespace webship
+
+// Reference views are created over the active guest's linear memory.
+// Read memory.buffer at the point of use so growth cannot detach a cached
+// buffer. Only immutable names are cached, never the bytes they point to.
+@derive(Copy)
+pub struct Access {view:u32,text:u32,key:u32,store:u32,numeric:u32}
+priv fn views(mut m:Module,v:Browser,store:u32,numeric:u32)->Access {
+    let slice=code()
+    slice.arg(0);slice.global(v.memory);slice.global(v.buffer);slice.call(v.get)
+    slice.arg(1);slice.box(v);slice.arg(2);slice.box(v);slice.make(v,3)
+    let view=m.add("",[R,I,I],R,[],slice)
+
+    let read=code()
+    read.method(v,v.decoder,v.decode)
+    read.global(v.u8Array);read.arg(0);read.arg(1);read.call(view);read.invoke(v,1)
+    let text=m.add("",[I,I],R,[],read)
+    let cache=code()
+    // Only literal property names and comparison constants come here.
+    // Cache the full (pointer,length) tag, so a hash collision is a miss.
+    // The loader and live program have separate address spaces.
+    cache.arg(0);cache.int(0x1000000);cache.op(0x4f)
+    cache.arg(1);cache.int(256);cache.op(0x4f);cache.op(0x72)
+    cache.arg(1);cache.op(0x45);cache.op(0x72)
+    cache.when(R)
+    cache.arg(0);cache.arg(1);cache.call(text)
+    cache.otherwise()
+    // tag = ptr << 8 | length. Top ten bits of a multiplicative hash.
+    cache.arg(0);cache.int(8);cache.op(0x74);cache.arg(1);cache.op(0x72)
+    cache.tee(2);cache.int(0x45d9f3b);cache.op(0x6c);cache.int(22);cache.op(0x76)
+    cache.tee(3);cache.int(2);cache.op(0x74);cache.tee(4)
+    cache.index(0x28,2);cache.op(0);cache.arg(2);cache.op(0x47)
+    cache.when(VOID)
+    cache.arg(3);cache.arg(0);cache.arg(1);cache.call(text);cache.index(0x26,1)
+    cache.arg(4);cache.arg(2);cache.index(0x36,2);cache.op(0)
+    cache.done();cache.arg(3);cache.index(0x25,1);cache.done()
+    let key=m.add("",[I,I],R,[I,I,I],cache)
+    let dynamic=code()
+    dynamic.arg(0);dynamic.arg(1);dynamic.arg(2);dynamic.call(text);dynamic.call(store)
+    let _=m.add("h_text",[I,I,I],VOID,[],dynamic)
+    let names=["h_bytes","h_words","h_floats"]
+    let formats=[v.u8Array,v.u32Array,v.f32Array]
+    for i in 0..3u64 {
+        let b=code()
+        b.arg(0);b.global(formats[i]);b.arg(1);b.arg(2);b.call(view);b.call(store)
+        let _=m.add(names[i],[I,I,I],VOID,[],b)
+        if i<2 {
+            let receive=code()
+            receive.global(formats[i]);receive.arg(1);receive.arg(2);receive.call(view)
+            receive.tee(3);receive.global(v.copy);receive.call(v.get)
+            receive.arg(3);receive.refAt(0);receive.invoke(v,1);receive.drop()
+            let _=m.add(if i==0 {"h_read"} else {"h_read32"},[I,I,I],VOID,[R],receive)
+        }
+    }
+    Access {view,text,key,store,numeric}
+}
+pub fn Code.key(mut b:Code,x:Access,i:u32) {
+    b.arg(i);b.arg(i+1);b.call(x.key)
+}
+priv fn properties(mut m:Module,v:Browser,x:Access) {
+    let get=code()
+    get.arg(0);get.refAt(1);get.key(x,2);get.call(v.get);get.call(x.store)
+    let _=m.add("h_get",[I,I,I,I],VOID,[],get)
+    let set=code()
+    set.refAt(0);set.key(x,1);set.refAt(3);set.call(v.set);set.drop()
+    let _=m.add("h_set",[I,I,I,I],VOID,[],set)
+    let number=code()
+    number.refAt(0);number.key(x,1);number.call(v.valueAt);number.call(x.numeric)
+    let _=m.add("h_number",[I,I,I],D,[],number)
+    let equal=code()
+    equal.refAt(0);equal.key(x,1);equal.call(v.exact)
+    let _=m.add("h_equals",[I,I,I],I,[],equal)
+}
+priv fn calls(mut m:Module,v:Browser,x:Access) {
+    let args=[I,I,I,I,I,I,I,I]
+    let arrays=["h_list0","h_list1","h_list2","h_list3","h_list4"]
+    let invoke=["h_call0","h_call1","h_call2","h_call3","h_call4"]
+    for n in 0..5u64 {
+        let list=code()
+        list.arg(0)
+        for j in 0..n {list.refAt(1+j.to_u32())}
+        list.list(v,n.to_u32());list.call(x.store)
+        let _=m.add(arrays[n],args[..1+n],VOID,[],list)
+        let b=code()
+        b.arg(0);b.refAt(1);b.key(x,2);b.call(v.get);b.refAt(1)
+        for j in 0..n {b.refAt(4+j.to_u32())}
+        b.invoke(v,n.to_u32());b.call(x.store)
+        let _=m.add(invoke[n],args[..4+n],VOID,[],b)
+    }
+    let optional=code()
+    optional.attempt(I)
+    optional.arg(0);optional.refAt(1);optional.call(v.box);optional.key(x,2);optional.call(v.get)
+    optional.refAt(1);optional.refAt(4);optional.call(v.apply);optional.call(x.store);optional.int(1)
+    optional.rescue()
+    optional.arg(0);optional.global(v.none);optional.call(x.store);optional.int(0)
+    optional.done()
+    let _=m.add("h_try",[I,I,I,I,I],I,[],optional)
+    let create=code()
+    create.attempt(I)
+    create.arg(0);create.refAt(1);create.refAt(2);create.call(v.construct);create.call(x.store)
+    create.int(1);create.rescue()
+    create.arg(0);create.global(v.none);create.call(x.store);create.int(0)
+    create.done()
+    let _=m.add("h_new",[I,I,I],I,[],create)
+}

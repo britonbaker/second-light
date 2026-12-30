@@ -1,0 +1,187 @@
+namespace bake
+
+// Roughly 25 m to a unit. The glass lies just ahead of the grey block.
+// Piers, lintels, sills and jambs stand proud of it, so the recess survives
+// a grazing view. A separate pane carries a room seed and its light level.
+struct Elevation {
+    corner:[f64;3]
+    across:[f64;3]
+    out:[f64;3]
+    span:f64
+    height:f64
+    id:u64
+    side:u64
+}
+fn elevation(i:u64,face:u64)->Elevation {
+    return wallPlane(footprint(i),i,face)
+}
+fn wallPlane(a:[f64;5],i:u64,face:u64)->Elevation {
+    let w=if face%2==0 {a[2]} else {a[4]}
+    let d=if face%2==0 {a[4]} else {a[2]}
+    let right=[[1.0f64,0.0,0.0],[0.0,0.0,-1.0],[-1.0,0.0,0.0],[0.0,0.0,1.0]]
+    let dx=right[face]
+    let dz=right[(face+3)%4]
+    let p=shifted(shifted([a[0],0.0,a[1]],dx,-0.5*w),dz,0.5*d)
+    Elevation {corner:p,across:dx,out:dz,span:w,height:a[3],id:i,side:face}
+}
+fn loc(f:Elevation,u:f64,y:f64,out:f64)->[f64;3] {
+    shifted(shifted(shifted(f.corner,f.across,u),f.out,out),UP,y)
+}
+fn section(mut m:Mesh,f:Elevation,u:f64,y:f64,out:f64,w:f64,h:f64,depth:f64,s:Paint) {
+    let size=if f.side%2==0 {[w,h,depth]} else {[depth,h,w]}
+    box(mut m,loc(f,u,y,out),size,s)
+}
+fn strip(mut m:Mesh,f:Elevation,u:f64,y:f64,out:f64,w:f64,h:f64,s:Paint) {
+    card(mut m,loc(f,u,y,out),mul(f.across,w),mul(UP,h),s)
+}
+fn finish(rgb:u32,t:f64)->Paint {coat(10.0,0.0,rgb,0.0,t,0.0)}
+fn metal(rgb:u32)->Paint {finish(rgb,1.0)}
+fn painted(rgb:u32)->Paint {finish(rgb,2.0)}
+fn powder()->Paint {finish(0xd4dfe6,3.0)}
+fn timber(rgb:u32)->Paint {finish(rgb,4.0)}
+fn stone(rgb:u32)->Paint {finish(rgb,5.0)}
+fn masonry(rgb:u32)->Paint {finish(rgb,6.0)}
+fn columnCount(i:u64)->u64 {
+    let count=[7u64,9,4,4,4]
+    count[i]
+}
+fn levelCount(i:u64)->u64 {
+    let count=[6u64,5,3,3,3]
+    count[i]
+}
+fn shopHeight(i:u64)->f64 {
+    let height=[0.172f64,0.159,0.143,0.174,0.156]
+    height[i]
+}
+fn glazing(i:u64,key:u32,shop:bool)->Paint {
+    let set=hash(key+11)
+    let tone=hash(key+19)
+    let lamp=if shop {0xffc683u32} else if i==1 {0xc0d8f6u32} else {0xffbd78u32}
+    if tone<0.18 {lamp=if i==1 {0xffdfac} else {0xffd69b}}
+    if tone>0.88 {lamp=if shop {0xffdfa4} else {0xbed8ea}}
+    let lit=if shop {true} else if i==1 {set>0.269} else if i==0 {set>0.252} else {set>0.50}
+    let strength=if !lit {0.0} else if shop {1.84+1.13*hash(key+61)} else {0.71+3.31*hash(key+17)*hash(key+17)}
+    coat(14.0,0.0,lamp,strength,i.to_f64()+if shop {5.0} else {0.0},hash(key+4))
+}
+
+// Storey elevations share their datum with the ground floor, so neither
+// the roof moulding nor a belt course can cut through a window.
+fn floorWindows(mut m:Mesh,f:Elevation) {
+    let i=f.id;let w=f.span;let h=f.height
+    let bays=columnCount(i);let floors=levelCount(i)
+    let office=i==1
+    let lower=shopHeight(i)
+    let crown=if i==0 {0.062} else {0.040}
+    let pitch=(h-lower-crown)/floors.to_f64()
+    let ends=if office {0.008} else {0.018}
+    let step=(w-ends*2.0)/bays.to_f64()
+    let open=if office {0.892} else if i==3 {0.651} else if i==4 {0.52} else {0.579}
+    let ww=step*open
+    let hh=pitch*(if office {0.774} else if i==0 {0.713} else {0.659})
+    let base=if i==0 {masonry(0xa16146)} else if office {metal(0x263a49)} else if i==2 {masonry(0x834439)}
+        else if i==3 {stone(0xc99372)} else {masonry(0x755244)}
+    let rim=if office {metal(0x596e77)} else if i==0 {stone(0xc8b9a0)} else if i==2 {stone(0x967a64)}
+        else if i==3 {stone(0xe0b885)} else {stone(0xb7ada0)}
+    let proud=if office {0.008} else {0.013}
+    // Rip the heavy cornice into individual profiles. Keep the silhouette
+    // and snow cap separate, even when there is no camera-facing wall.
+    let top=h-crown
+    section(mut m,f,w/2.0,h-0.009,0.006,w+0.020,0.020,0.022,rim)
+    section(mut m,f,w/2.0,h-0.025,0.012,w+0.044,0.013,0.031,metal(0x292c30))
+    section(mut m,f,w/2.0,h+0.003,0.012,w+0.041,0.012,0.029,powder())
+    if i==0 {
+        section(mut m,f,w/2.0,top+0.019,0.014,w+0.040,0.035,0.031,rim)
+        section(mut m,f,w/2.0,top+0.003,0.022,w+0.066,0.011,0.032,metal(0x524439))
+        for j in 0..(bays*3) {
+            let a=(j.to_f64()+0.5)*w/(3*bays).to_f64()
+            section(mut m,f,a,top+0.025,0.036,0.021,0.020,0.016,rim)
+        }
+    }
+    let alt=f.side>1
+    let offset=if (h-footprint(i)[3]).abs()<0.0001 {0u64} else {(h*164803.0).to_u64()}
+    for col in 0..(bays+1) {
+        let raw=ends+col.to_f64()*step
+        let margin=col==0 || col==bays
+        let width=if margin {0.5*(step-ww)+ends+0.001} else {step-ww+0.0003}
+        let u=if col==0 {width/2.0} else if col==bays {w-width/2.0} else {raw}
+        section(mut m,f,u,(top+lower)*0.5,proud*0.5,width,top-lower,proud,base)
+        if office || (i==3 && (margin || col==2)) || (i==0 && (margin || col==2 || col==5)) {
+            let width2=if office {0.006} else if i==3 {0.025} else {0.013}
+            section(mut m,f,u,0.5*(top+lower),proud+0.006,width2,top-lower,0.014,rim)
+        }
+    }
+    for row in 0..floors {
+        let y=lower+(row.to_f64()+0.5)*pitch
+        let course=if office {metal(0x142a39)} else {base}
+        if row==0 {section(mut m,f,w*0.5,lower+0.25*(pitch-hh),proud*0.49,w,0.5*(pitch-hh),proud,course)}
+        let end=row==floors-1
+        let cy=if end {top-0.25*(pitch-hh)} else {y+0.5*pitch}
+        section(mut m,f,w*0.5,cy,proud*0.49,w,(pitch-hh)*if end {0.5} else {1.0},proud,course)
+        if (i==0 && (row==0 || row==4)) || i==3 || office {
+            section(mut m,f,w*0.5,y-hh*0.5-0.008,proud+0.003,w+0.007,if office {0.004} else {0.010},0.013,rim)
+        }
+        for col in 0..bays {
+            let u=ends+(col.to_f64()+0.5)*step
+            let key=(1317+i*8173+f.side*1537+col*93+row*277+offset).to_u32()
+            strip(mut m,f,u,y,0.0022,ww+0.003,hh+0.002,glazing(i,key,false))
+            if !office && !alt {
+                section(mut m,f,u,y-hh*0.5-0.004,proud+0.001,ww+0.019,0.009,0.016,rim)
+                if i!=3 {
+                    section(mut m,f,u,y+hh*0.5+0.006,proud,ww+0.016,0.013,0.009,rim)
+                }
+                if hash(key+41)>0.22 {
+                    strip(mut m,f,u,y-hh*0.50,proud+0.011,ww+0.011,0.0032,powder())
+                }
+                if (i==2 || i==4) && hash(key+1)>0.69 {
+                    section(mut m,f,u+0.006,y-hh*0.5+0.009,proud,ww*0.61,0.019,0.041,metal(0x635e53))
+                    strip(mut m,f,u+0.006,y-hh*0.5+0.009,proud+0.021,ww*0.55,0.012,finish(0x1c2125,7.0))
+                }
+            }
+        }
+    }
+}
+
+fn lobby(mut m:Mesh,f:Elevation) {
+    let i=f.id;let w=f.span
+    let base=shopHeight(i)
+    let colors=[0x9f876au32,0x4c6269,0x764537,0x744137,0x2b4646]
+    let skin=if i==0 {stone(colors[i])} else {metal(colors[i])}
+    let metalFrame=metal(0x382d27)
+    let doors=if i==0 {5u64} else if i==1 {6u64} else {3u64}
+    let bay=w/doors.to_f64()
+    section(mut m,f,w/2.0,0.021,0.011,w,0.042,0.026,stone(0x605b53))
+    section(mut m,f,w/2.0,base-0.018,0.013,w,0.036,0.029,skin)
+    section(mut m,f,w/2.0,base-0.002,0.021,w+0.016,0.012,0.026,stone(0xb7a182))
+    for j in 0..doors {
+        let u=(j.to_f64()+0.5)*bay
+        let key=(337+i*591+f.side*311+j*23).to_u32()
+        let door=j==doors/2 && f.side==0
+        let lowEdge=if door {0.018} else {0.041}
+        let highEdge=base-0.034
+        let mid=(highEdge+lowEdge)*0.5
+        strip(mut m,f,u,mid,if door {0.0245} else {0.003},bay-0.018,highEdge-lowEdge,glazing(i,key,true))
+        section(mut m,f,u,mid,0.024,0.005,highEdge-lowEdge,0.005,metalFrame)
+        if door {
+            for k in 0..2u64 {
+                let side=positive(k==1)
+                section(mut m,f,u+side*bay*0.367,mid,0.026,0.006,highEdge-lowEdge,0.006,metalFrame)
+                section(mut m,f,u+side*0.014,mid,0.027,0.0027,0.027,0.005,metal(0xe6c084))
+            }
+            section(mut m,f,u,0.026,0.048,bay*1.15,0.022,0.058,stone(0x92867c))
+        }
+    }
+    for j in 0..(doors+1) {
+        let u=std.num.clamp(j.to_f64()*bay,0.011,w-0.011)
+        section(mut m,f,u,base*0.5,0.015,0.025,base,0.034,skin)
+        if f.side<2 {
+            section(mut m,f,u,0.042,0.018,0.031,0.034,0.039,metal(0x36312c))
+        }
+    }
+}
+fn facade(mut m:Mesh,i:u64) {
+    for side in 0..4u64 {
+        let f=elevation(i,side)
+        floorWindows(mut m,f)
+        lobby(mut m,f)
+    }
+}

@@ -1,0 +1,22 @@
+namespace projection
+
+// The close-up has no switch, footsteps or mechanical pickup. Match the
+// arrivals of the near teal sedan, the cab and the final north-south car.
+fn streetMix(mut out:[f32],mut work:[f32])->u8 {
+    if out.len()!=CITY_FRAMES*4000 || work.len()!=out.len() {return 81}
+    projectionRoom(mut out,true)
+    tires(mut out,0.02,3.81,1.0,181825)
+    tires(mut out,1.731,4.121,-1.0,71597)
+    tires(mut out,3.39,3.29,-0.47,110321)
+    tires(mut out,5.522,2.47,0.4,198397)
+    for i in 0..(out.len()/2) {
+        let edge=std.num.min(i,out.len()/2-1-i).to_f32()
+        let envelope=1.17*ramp(0.0,15463.0,edge)
+        for j in 0..2u64 {out[i*2+j]*=envelope}
+    }
+    finishRoom(mut out,mut work)
+}
+
+fn storyMix(mut out:[f32],mut work:[f32])->u8 {
+    featureMix(mut out,mut work,false)
+}

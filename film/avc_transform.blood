@@ -1,0 +1,150 @@
+namespace projection
+
+// Integer forward transforms and matching in-loop reconstruction. The
+// reference used for the next P picture is the decoded one, including
+// integer rounding on every row and column. No floating point DCT.
+struct Quant {
+    factor:[i32;16]
+    scale:[i32;16]
+    shift:i32
+    rounding:i32
+}
+fn quantSettings(qp:u32,intra:bool)->Quant {
+    let quant:[[i32;3];6]=[[13107,8066,5243],[11916,7490,4660],[10082,6554,4194],
+        [9362,5825,3647],[8192,5243,3355],[7282,4559,2893]]
+    let inverse:[[i32;3];6]=[[10,13,16],[11,14,18],[13,16,20],[14,18,23],[16,20,25],[18,23,29]]
+    let row=(qp%6).to_u64()
+    let shift=15+(qp/6).to_i32()
+    let div:i32=if intra {3} else {6}
+    let q=Quant {factor:[0;16],scale:[0;16],shift:shift,rounding:(1i32<<shift)/div}
+    for i in 0..16u64 {
+        let k=(i&1)+((i>>2)&1)
+        q.factor[i]=quant[row][k];q.scale[i]=inverse[row][k]<<(qp/6).to_i32()
+    }
+    q
+}
+fn forward4(mut v:[i32],base:u64,step:u64) {
+    let a=v[base];let b=v[base+step];let c=v[base+step*2];let d=v[base+step*3]
+    let p=a+d;let r=b+c;let s=b-c;let t=a-d
+    v[base]=p+r;v[base+step]=2*t+s;v[base+step*2]=p-r;v[base+step*3]=t-2*s
+}
+fn inverse4(mut v:[i32],base:u64,step:u64) {
+    let a=v[base];let b=v[base+step];let c=v[base+step*2];let d=v[base+step*3]
+    let p=a+c;let r=a-c;let s=(b>>1)-d;let t=b+(d>>1)
+    v[base]=p+t;v[base+step]=r+s;v[base+step*2]=r-s;v[base+step*3]=p-t
+}
+fn hadamard2(mut v:[i32]) {
+    let a=v[0]+v[1];let b=v[0]-v[1];let c=v[2]+v[3];let d=v[2]-v[3]
+    v[0]=a+c;v[1]=b+d;v[2]=a-c;v[3]=b-d
+}
+fn quantValue(x:i32,f:i32,r:i32,shift:i32)->i32 {
+    if x<0 {-(((-x)*f+r)>>shift)} else {(x*f+r)>>shift}
+}
+fn prediction(top:i32,left:i32)->i32 {
+    if top<0 {if left<0 {128} else {(left+2)>>2}}
+    else if left<0 {(top+2)>>2}
+    else {(left+top+4)>>3}
+}
+fn edgeSum(memory:[u8],base:u64,step:u64)->i32 {
+    memory[base].to_i32()+memory[base+step].to_i32()+memory[base+2*step].to_i32()+memory[base+3*step].to_i32()
+}
+priv fn predictChroma(memory:[u8],at:u64,hasLeft:bool,hasTop:bool)->[i32;4] {
+    let a=if hasTop {edgeSum(memory,at-UV_W,1)} else {-1i32}
+    let b=if hasTop {edgeSum(memory,at+4-UV_W,1)} else {-1i32}
+    let c=if hasLeft {edgeSum(memory,at-1,UV_W)} else {-1i32}
+    let d=if hasLeft {edgeSum(memory,at+(UV_W*4)-1,UV_W)} else {-1i32}
+    [prediction(a,c),prediction(b,if hasTop {-1} else {c}),
+        prediction(if hasLeft {-1} else {a},d),prediction(b,d)]
+}
+fn diffBlock(src:[u8],srcAt:u64,step:u64,memory:[u8],at:u64,stride:u64,dc:i32,mut co:[i32])->bool {
+    let any=0i32
+    for y in 0..4u64 {
+        let base=srcAt+y*FRAME_W;let offset=at+y*stride
+        for x in 0..4u64 {
+            let pred=if dc>=0 {dc} else {memory[offset+x].to_i32()}
+            let d=src[base+x*step].to_i32()-pred
+            co[4*y+x]=d
+            any=any|d
+        }
+    }
+    if any==0 {return false}
+    for k in 0..4u64 {forward4(mut co,4*k,1)}
+    for k in 0..4u64 {forward4(mut co,k,4)}
+    true
+}
+fn transform(mut co:[i32],mut levels:[i32],q:Quant,start:u64)->bool {
+    let any=0i32
+    for i in start..16u64 {
+        let v=quantValue(co[i],q.factor[i],q.rounding,q.shift)
+        levels[i]=v
+        co[i]=v*q.scale[i]
+        any=any|v
+    }
+    any!=0
+}
+fn reconstruct(mut dst:[u8],at:u64,stride:u64,dc:i32,mut co:[i32],coded:bool) {
+    if !coded && dc<0 {return}
+    if coded {
+        for k in 0..4u64 {inverse4(mut co,4*k,1)}
+        for k in 0..4u64 {inverse4(mut co,k,4)}
+    }
+    for y in 0..4u64 {
+        let offset=at+y*stride
+        for x in 0..4u64 {
+            let k=offset+x
+            let pred=if dc>=0 {dc} else {dst[k].to_i32()}
+            let v=pred+((co[y*4+x]+32)>>6)
+            dst[k]=std.num.clamp(v,0i32,255i32).to_u8()
+        }
+    }
+}
+fn lumaMb(src:[u8],base:u64,mut mem:[u8],dest:u64,mx:u64,my:u64,q:Quant,key:bool,mut levels:[i32])->u32 {
+    let coded=0u32
+    let values:[i32;16]=[0;16]
+    for j in 0..16u64 {
+        let x=BX[j]*4;let y=BY[j]*4
+        let offset=x+y*FRAME_W
+        let at=dest+offset
+        let pred=-1i32
+        if key {
+            let top=if my>0 || y>0 {edgeSum(mem,at-FRAME_W,1)} else {-1i32}
+            let left=if mx>0 || x>0 {edgeSum(mem,at-1,FRAME_W)} else {-1i32}
+            pred=prediction(top,left)
+        }
+        let any=diffBlock(src,base+offset,1,mem,at,FRAME_W,pred,mut values)
+        let nz=any && transform(mut values,mut levels[j*16..j*16+16],q,0)
+        if nz {coded=coded|(1u32<<(j/4).to_u32())}
+        reconstruct(mut mem,at,FRAME_W,pred,mut values,nz)
+    }
+    coded
+}
+fn colorMb(src:[u8],base:u64,mut mem:[u8],dest:u64,mx:u64,my:u64,q:Quant,key:bool,mut levels:[i32],mut dc:[i32])->u32 {
+    let values:[i32;64]=[0;64]
+    let avg:[i32;4]=[0;4]
+    let ac:[bool;4]=[false;4]
+    let pred=if key {predictChroma(mem,dest,mx>0,my>0)} else {[-1i32;4]}
+    let coded=0u32
+    for i in 0..4u64 {
+        let x=(i%2)*4;let y=(i/2)*4
+        let j=i*16
+        if diffBlock(src,base+2*x+FRAME_W*y,2,mem,dest+x+y*UV_W,UV_W,pred[i],mut values[j..j+16]) {
+            avg[i]=values[j]
+            ac[i]=transform(mut values[j..j+16],mut levels[j..j+16],q,1)
+            if ac[i] {coded=32}
+        }
+    }
+    hadamard2(mut avg)
+    for j in 0..4u64 {
+        let d=quantValue(avg[j],q.factor[0],q.rounding*2,q.shift+1)
+        dc[j]=d;avg[j]=d
+        if d!=0 && coded==0 {coded=16}
+    }
+    hadamard2(mut avg)
+    for i in 0..4u64 {
+        let j=i*16
+        values[j]=(avg[i]*q.scale[0])>>1
+        let codedBlock=ac[i] || values[j]!=0
+        reconstruct(mut mem,dest+4*(i%2)+(UV_W*4)*(i/2),UV_W,pred[i],mut values[j..j+16],codedBlock)
+    }
+    coded
+}

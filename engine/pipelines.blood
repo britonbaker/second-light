@@ -1,0 +1,202 @@
+namespace projection
+
+// Layouts and descriptors are constructed here, including the complete
+// fixed-function state. The browser only receives ordinary WebGPU objects.
+priv const WORLD:u32=55
+priv const MATERIAL:u32=56
+priv const POST:u32=57
+priv const MAIN_LAYOUT:u32=58
+priv const POST_LAYOUT:u32=59
+priv const SHADOW_LAYOUT:u32=60
+priv const SURFACES:u32=61
+priv const LIGHTING:u32=62
+priv const HDR:u32=63
+priv const DEPTH:u32=64
+priv const LAYOUTS:u32=65
+priv const PRIMITIVE:u32=66
+priv const WRITE_DEPTH:u32=67
+priv const READ_DEPTH:u32=68
+priv const COMPARE:u32=69
+priv const REPEAT:u32=70
+priv const SMOOTH:u32=71
+priv const UNIFORM:u32=72
+priv const U32_FORMAT:u32=73
+priv const LAST_COLOR:u32=74
+priv const WIDE_PIPE:u32=77
+priv const FRONT_DEPTH:u32=79
+priv const PIPE:u32=80
+priv const VARIANT:u32=90
+priv const PASS_DESC:u32=100
+priv const BUNDLE:u32=110
+priv const VIEW:u32=120
+priv const RESOURCE:u32=130
+priv const GROUP:u32=140
+
+// Scratch objects shared by the pipeline and attachment builders.
+priv const OBJ:u32=160
+priv const LIST:u32=161
+priv const ENTRY:u32=162
+priv const PARAM:u32=163
+priv const VERTEX:u32=164
+priv const PIXEL:u32=165
+priv const COLOR:u32=166
+priv const BLEND:u32=167
+priv const AUX:u32=168
+priv const PENDING:u32=169
+priv const ENCODER:u32=170
+priv const PASS:u32=171
+priv const FIRST:u32=172
+priv const COUNT:u32=173
+priv const RESULT:u32=174
+priv const SWAP:u32=175
+
+// 0 uniform, 1 depth, 2 comparison sampler, 3 linear sampler,
+// 4 sampled texture, 5 read-only storage.
+priv fn layoutFor(out:u32,types:[u32]) needs {Host} {
+    listOf(LIST,[])
+    for i in 0..types.len() {
+        let k=types[i]
+        Host.object(ENTRY);setNum(ENTRY,b"binding",i.to_f64())
+        Host.object(PARAM)
+        if k==0 || k==5 {
+            if k==0 {setText(PARAM,b"type",b"uniform");Host.set(ENTRY,b"visibility",THREE)}
+            else {setText(PARAM,b"type",b"read-only-storage");Host.set(ENTRY,b"visibility",ONE)}
+            Host.set(ENTRY,b"buffer",PARAM)
+        } else {
+            Host.set(ENTRY,b"visibility",TWO)
+            if k==1 || k==4 {
+                if k==1 {setText(PARAM,b"sampleType",b"depth")}
+                Host.set(ENTRY,b"texture",PARAM)
+            } else {
+                if k==2 {setText(PARAM,b"type",b"comparison")}
+                Host.set(ENTRY,b"sampler",PARAM)
+            }
+        }
+        invoke(0,LIST,b"push",[ENTRY])
+    }
+    Host.object(OBJ);Host.set(OBJ,b"entries",LIST)
+    invoke(out,DEVICE,b"createBindGroupLayout",[OBJ])
+}
+priv fn createLayout(out:u32,groups:[u32]) needs {Host} {
+    Host.object(OBJ);listOf(LIST,groups)
+    Host.set(OBJ,b"bindGroupLayouts",LIST)
+    invoke(out,DEVICE,b"createPipelineLayout",[OBJ])
+}
+priv fn shader(out:u32,name:[u8],label:[u8]) needs {Host} {
+    byId(ITEM,name);Host.get(TEMP,ITEM,b"textContent")
+    Host.object(OBJ);Host.set(OBJ,b"code",TEMP);setText(OBJ,b"label",label)
+    invoke(out,DEVICE,b"createShaderModule",[OBJ])
+    Host.copy(TEMP,0)
+}
+priv fn depthState(out:u32,write:bool) needs {Host} {
+    Host.object(out);Host.set(out,b"format",DEPTH)
+    setFlag(out,b"depthWriteEnabled",write);setText(out,b"depthCompare",b"less")
+}
+priv fn vertexLayout() needs {Host} {
+    listOf(LIST,[])
+    for i in 0..4u32 {
+        Host.object(ENTRY);setText(ENTRY,b"format",b"float32x4")
+        setNum(ENTRY,b"shaderLocation",i.to_f64());setNum(ENTRY,b"offset",(16*i).to_f64())
+        invoke(0,LIST,b"push",[ENTRY])
+    }
+    Host.object(OBJ);setNum(OBJ,b"arrayStride",64.0);Host.set(OBJ,b"attributes",LIST)
+    listOf(LAYOUTS,[OBJ])
+    Host.object(PRIMITIVE);setText(PRIMITIVE,b"topology",b"triangle-list")
+    setText(PRIMITIVE,b"cullMode",b"back")
+    depthState(WRITE_DEPTH,true);depthState(READ_DEPTH,false)
+    depthState(FRONT_DEPTH,false);setText(FRONT_DEPTH,b"depthCompare",b"equal")
+}
+priv fn blendTerm(name:[u8],zero:bool,over:bool) needs {Host} {
+    Host.object(AUX)
+    if zero {setText(AUX,b"srcFactor",b"zero")} else {setText(AUX,b"srcFactor",b"one")}
+    if over {setText(AUX,b"dstFactor",b"one-minus-src-alpha")} else {setText(AUX,b"dstFactor",b"one")}
+    setText(AUX,b"operation",b"add");Host.set(BLEND,name,AUX)
+}
+priv fn pipeline(program:u32,samples:u32) needs {Host} {
+    let wide=program==10 || program==11
+    let kind=if wide {1u32} else {program}
+    Host.object(OBJ);Host.object(VERTEX)
+    let shaderId=if kind>=4 {LIGHTING} else {SURFACES}
+    Host.set(VERTEX,b"module",shaderId)
+    if wide {setText(VERTEX,b"entryPoint",b"wide_vertex")}
+    else if kind==0 {setText(VERTEX,b"entryPoint",b"depthVertex")}
+    else if kind==1 {setText(VERTEX,b"entryPoint",b"vertex")}
+    else if kind==2 {setText(VERTEX,b"entryPoint",b"dust")}
+    else if kind==3 {setText(VERTEX,b"entryPoint",b"flurry")}
+    else {setText(VERTEX,b"entryPoint",b"screen")}
+    if kind<2 {
+        Host.set(VERTEX,b"buffers",LAYOUTS)
+        Host.set(OBJ,b"primitive",PRIMITIVE)
+        Host.set(OBJ,b"depthStencil",if program==10 {FRONT_DEPTH} else {WRITE_DEPTH})
+    } else if kind<4 {Host.set(OBJ,b"depthStencil",READ_DEPTH)}
+    Host.set(OBJ,b"vertex",VERTEX)
+    if kind==0 {Host.set(OBJ,b"layout",SHADOW_LAYOUT);return}
+    if kind<4 {
+        Host.set(OBJ,b"layout",MAIN_LAYOUT)
+        Host.object(PARAM);setNum(PARAM,b"count",samples.to_f64())
+        Host.set(OBJ,b"multisample",PARAM)
+    } else {Host.set(OBJ,b"layout",POST_LAYOUT)}
+    Host.object(PIXEL);Host.set(PIXEL,b"module",shaderId)
+    if program==11 {setText(PIXEL,b"entryPoint",b"wide_mask")}
+    else if wide {setText(PIXEL,b"entryPoint",b"wide_fragment")}
+    else if kind==1 {setText(PIXEL,b"entryPoint",b"fragment")}
+    else if kind==2 {setText(PIXEL,b"entryPoint",b"mote")}
+    else if kind==3 {setText(PIXEL,b"entryPoint",b"precipitate")}
+    else if kind==4 {setText(PIXEL,b"entryPoint",b"pyramid")}
+    else {setText(PIXEL,b"entryPoint",b"finish")}
+    Host.object(COLOR);Host.set(COLOR,b"format",if kind==9 {FORMAT} else {HDR})
+    if program==11 {Host.set(COLOR,b"writeMask",ZERO)}
+    else if kind==2 || kind==3 || wide {
+        Host.object(BLEND)
+        blendTerm(b"color",false,kind==3 || wide)
+        blendTerm(b"alpha",kind==3 || wide,false)
+        // Negate the existing room depth only at covered samples. The
+        // sign marks the actor without a second texture or render pass.
+        if wide && !IN_STUDIO {setText(AUX,b"operation",b"subtract")}
+        Host.set(COLOR,b"blend",BLEND)
+    }
+    listOf(LIST,[COLOR]);Host.set(PIXEL,b"targets",LIST);Host.set(OBJ,b"fragment",PIXEL)
+}
+@inline priv fn variant(samples:u32)->u32 {if samples==1 {VARIANT} else {VARIANT+5}}
+priv fn beginPrograms(samples:u32) needs {Host} {
+    Host.text(HDR,b"rgba16float");Host.text(DEPTH,b"depth32float")
+    Host.text(U32_FORMAT,b"uint32")
+    layoutFor(WORLD,[0]);layoutFor(MATERIAL,[1,2,4,4,4,4,3,4,5,1]);layoutFor(POST,[4,3,4,4])
+    createLayout(MAIN_LAYOUT,[WORLD,MATERIAL]);createLayout(POST_LAYOUT,[WORLD,POST])
+    createLayout(SHADOW_LAYOUT,[WORLD])
+    shader(SURFACES,b"surfaces",b"Blood surfaces")
+    shader(LIGHTING,b"lighting",b"Blood lighting")
+    vertexLayout()
+    // Submit the longest shader first so it can overlap the small passes.
+    let kinds:[u32;8]=[1,0,10,11,2,3,4,9]
+    for j in 0..8u64 {
+        let k=kinds[j]
+        let slot=if k>=10 {variant(samples)+k-7} else if k>0 && k<=3 {variant(samples)+k-1} else {PIPE+k}
+        pipeline(k,samples)
+        invoke(PENDING,DEVICE,b"createRenderPipelineAsync",[OBJ])
+        then(PENDING,7,slot,2)
+    }
+    Host.drop(OBJ,PENDING+1)
+}
+priv fn selectPrograms(mut s:Session,samples:u32) needs {Host} {
+    let first=variant(samples)
+    for k in 0..5u32 {
+        if (s.variants&samples)==0 {
+            pipeline(if k>=3 {k+7} else {1+k},samples)
+            invoke(first+k,DEVICE,b"createRenderPipeline",[OBJ])
+        }
+        Host.copy(if k>=3 {WIDE_PIPE+k-3} else {PIPE+1+k},first+k)
+    }
+    s.variants|=samples
+    for i in 5..9u32 {Host.copy(PIPE+i,PIPE+4)}
+    // A speculative build can never overwrite the synchronous selection.
+    let next=s.c[46].to_u32()
+    if next>0 && (s.variants&next)==0 && s.warming==0 {
+        s.warming=next;s.warmed=0
+        for i in 0..5u32 {
+            pipeline(if i>=3 {i+7} else {i+1},next)
+            invoke(PENDING,DEVICE,b"createRenderPipelineAsync",[OBJ])
+            then(PENDING,23,i,24)
+        }
+    }
+}

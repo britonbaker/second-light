@@ -1,0 +1,67 @@
+namespace projection
+
+// Inspect the actual limited-range NV12 buffer on its way to the encoder.
+// An all-grey placeholder can pass an average-brightness test. Require
+// both the cool snow and the warm window group over independent pixels.
+fn districtImage(pixels:[u8],area:u64,near:bool)->bool {
+    if area==0 || area%4!=0 || pixels.len()!=area*3/2 {return false}
+    let light=0u64;let mid=0u64;let burn=0u64
+    for j in 0..area {
+        let y=pixels[j]
+        if y<16 || y>235 {return false}
+        if y>=110 {light+=1}
+        if y>=43 && y<178 {mid+=1}
+        if y>=233 {burn+=1}
+    }
+    let red=0u64;let blue=0u64
+    for j in 0..(area/4) {
+        let cb=pixels[area+2*j];let cr=pixels[area+2*j+1]
+        if cb<16 || cb>240 || cr<16 || cr>240 {return false}
+        if cr>140 && cb<116 {red+=1}
+        if cb>138 && cr<126 {blue+=1}
+    }
+    let bound=if near {160u64} else {2200u64}
+    light>area/bound && mid>area/bound && burn<area/8 && red*4>area/bound && blue*4>area/bound
+}
+
+test "A blank, monochrome or truncated capture cannot pass as the winter shot" {
+    let p:[u8;96]=[128;96]
+    assert !districtImage(p,64,true)
+    for i in 0..16u64 {
+        p[64+2*i]=if i<8 {162} else {90}
+        p[65+2*i]=if i<8 {105} else {156}
+    }
+    assert districtImage(p,64,true)
+    assert !districtImage(p[..94],64,true)
+    for i in 0..64u64 {p[i]=16}
+    assert !districtImage(p,64,false)
+    for i in 0..64u64 {p[i]=235}
+    assert !districtImage(p,64,false)
+}
+
+// A 1024px square frame has 1,572,864 YUV values. Allow only sparse
+// differences of one unit between the two WebGPU pipelines, far below
+// the error of the AVC encoder. An invalid reference is never accepted.
+fn samePicture(a:[u8],b:[u8])->bool {
+    if a.len()!=b.len() || a.len()==0 {return false}
+    let delta=0u64
+    for i in 0..a.len() {
+        let d=a[i].to_i32()-b[i].to_i32()
+        if d==0 {continue}
+        if d>1 || d< -1 {return false}
+        delta+=1
+        if delta>64 {return false}
+    }
+    true
+}
+
+test "Only tiny quantisation differences can reuse a reference exposure" {
+    let a:[u8;129]=[107;129];let b:[u8;129]=[107;129]
+    assert samePicture(a,b) && !samePicture(a,b[..90])
+    b[36]=106
+    assert samePicture(a,b)
+    b[36]=105
+    assert !samePicture(a,b)
+    for i in 0..65u64 {b[i]=108}
+    assert !samePicture(a,b)
+}

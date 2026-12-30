@@ -1,0 +1,127 @@
+namespace bake
+
+fn grid(mut pixels:[u32],font:[Stamp])->bool {
+    let palette:[u32;8]=[0x353437,0x898887,0xe0dcdb,0x216ba6,0x67c3b5,0xf4d797,0xfc573f,0xc40c38]
+    for j in 0..8u64 {
+        for i in 0..8u64 {
+            let ox=i*256;let oy=j*256
+            let x=ox.to_f64();let y=oy.to_f64()
+            let swatch=(i+11-j)%8
+            let ink=rgba(if swatch==2 || swatch==5 {0x333337} else {0xfffdee})
+            let base=rgba(palette[swatch])
+            let tile=if (i+j)%2==1 {over(base,rgba(0xffffff),33.0/255.0)} else {over(base,rgba(0x050816),27.0/255.0)}
+            let line=over(tile,ink,0.16);let both=over(line,ink,0.16)
+            for v in 0..256u64 {
+                let row=(oy+v)*2048+ox
+                let h=v%32==0 || v==1
+                for u in 0..256u64 {
+                    let vert=u%32==0 || u==1
+                    pixels[row+u]=if h && vert {both} else if h || vert {line} else {tile}
+                }
+            }
+            if !printStamp(mut pixels,2048,font[j],ox+95,oy+121,ink,0.84) {return false}
+            if !printStamp(mut pixels,2048,font[8+i],ox+128,oy+121,ink,0.84) {return false}
+            stroke(mut pixels,2048,x+128.0,y+192.0,x+128.0,y+145.0,2.5,ink,0.84)
+            stroke(mut pixels,2048,x+110.0,y+163.0,x+128.0,y+145.0,2.5,ink,0.84)
+            stroke(mut pixels,2048,x+128.0,y+145.0,x+146.0,y+163.0,2.5,ink,0.84)
+            stain(mut pixels,2048,x+6.0,y+6.0,15.0,2.0,ink,0.65)
+            stain(mut pixels,2048,x+6.0,y+6.0,2.0,15.0,ink,0.65)
+            stain(mut pixels,2048,x+236.0,y+249.0,15.0,2.0,ink,0.65)
+            stain(mut pixels,2048,x+249.0,y+236.0,2.0,15.0,ink,0.65)
+        }
+    }
+    true
+}
+
+fn picture(mut out:Vec<u8>,slot:u64,data:[u32],w:u64,h:u64) {
+    entry(mut out,slot,4*w*h,w,h)
+    for k in 0..(w*h) {out.push_u32_le(data[k])}
+}
+// Opaque RGBA mip chain. The upper left texel of each group is always
+// at or past the write cursor, so reduction can happen in the same buffer.
+fn half(mut pixels:[u32],size:u64) {
+    let side=size/2
+    for y in 0..side {
+        for x in 0..side {
+            let k=2*(y*size+x)
+            let a=pixels[k];let b=pixels[k+1];let c=pixels[k+size];let d=pixels[k+size+1]
+            let rb=((a&0xff00ff)+(b&0xff00ff)+(c&0xff00ff)+(d&0xff00ff)+0x20002)>>2
+            let g=((a&0xff00)+(b&0xff00)+(c&0xff00)+(d&0xff00)+0x200)>>2
+            pixels[y*side+x]=0xff000000 | (rb&0xff00ff) | (g&0xff00)
+        }
+    }
+}
+fn printMap(mut out:Vec<u8>,kind:u32)->bool {
+    let pixels:Vec<u32>=Vec.filled(4194304,0)
+    if marks(mut pixels,kind)!=1 {return false}
+    if kind==1 {imprint(mut pixels)}
+    // Keep the middle 1024 rows of the hand film and first 1024 rows
+    // of the sole map at their original texel density. Reserve an empty
+    // gutter for filtering and fail the bake if a future print outgrows it.
+    let hand=kind==0
+    let base:u64=if hand {384} else {0}
+    let stride:u64=if hand {2} else {4}
+    entry(mut out,10+kind.to_u64(),2048*1024*stride,2048,1024)
+    for y in 0..2048u64 {
+        let keep=y>=base && y<base+1024
+        for x in 0..2048u64 {
+            let px=pixels[y*2048+x]
+            if (!keep || y==base || y==base+1023) && (px & 0xffffff)!=0 { return false }
+            if keep {
+                if hand {
+                    if (px & 0xff0000)!=0 {return false}
+                    out.push_u16_le((px & 65535).to_u16())
+                } else {
+                    out.push_u32_le(px)
+                }
+            }
+        }
+    }
+    true
+}
+// A shallow moulded power mark. The arc and stem are cut into the
+// rubber. Their lips catch a little light without white paint or emission.
+fn buttonRelief()->Vec<u32> {
+    let data:Vec<u32>=Vec.new()
+    for j in 0..128u64 {
+        let y=(j.to_f64()+0.5-64.0)*0.25
+        for i in 0..128u64 {
+            let x=(i.to_f64()+0.5-64.0)*0.25
+            let r=(x*x+y*y).sqrt()
+            let dx=x.abs()-3.48
+            let dy=y+4.89
+            let arc=if y<0.0 && x.abs()< -0.71*y {(dx*dx+dy*dy).sqrt()} else {(r-6.0).abs()}
+            let z=y-std.num.clamp(y,-7.2,-0.72)
+            let line=(x*x+z*z).sqrt()
+            let groove=std.num.min(arc,line)
+            let cut=std.num.clamp((1.12-groove)/0.55,0.0,1.0)
+            let lip=std.num.clamp(1.0-(groove-1.19).abs()/0.46,0.0,1.0)
+            let rim=std.num.clamp((r-10.3)/3.6,0.0,1.0)
+            let shade=(231.0-72.0*cut+21.0*lip-69.0*rim).to_u32()
+            data.push(rgba(shade*0x10101))
+        }
+    }
+    data
+}
+fn textures(mut out:Vec<u8>,m:Mesh)->u8 {
+    let mono=chartType()
+    let chart:Vec<u32>=Vec.filled(4194304,0)
+    if !grid(mut chart,mono) {return 11}
+    let size=2048u64
+    for k in 0..6u64 {
+        picture(mut out,k+2,chart,size,size)
+        if k<5 {half(mut chart,size);size/=2}
+    }
+    // Keep the old wear stream independent of the new mesh builder. The
+    // original allocated 7 object IDs before the grip.
+    let seed=2371u32
+    for _ in 0..28u64 {let _=random(mut seed)}
+    let grip:Vec<u32>=Vec.filled(768*768,rgba(0xcdc9bf))
+    wear(mut grip,mut seed)
+    lightPlan(mut grip,m)
+    picture(mut out,8,grip,768,768)
+    let pad=buttonRelief()
+    picture(mut out,9,pad,128,128)
+    if !printMap(mut out,0) || !printMap(mut out,1) {return 14}
+    0
+}

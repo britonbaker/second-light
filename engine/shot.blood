@@ -1,0 +1,64 @@
+namespace projection
+
+/// The film runs in seconds on a circular timeline. The pose is seekable, so
+/// the browser and a renderer sampling subframes see the same path.
+priv fn span(t: f32, a: f32, b: f32) -> f32 {
+    motion.ease_at(.Bezier { x1: 0.41, y1: 0.02, x2: 0.37, y2: 1.0 },
+                   std.num.clamp((t-a)/(b-a), 0.0, 1.0))
+}
+
+priv fn change(t: f32, start: f32) -> f32 {
+    let dt: f32 = std.num.max(0.0, t-start)
+    motion.sample(motion.MORPH.enter, 0.0, 0.0, 1.0, dt).x
+}
+
+/// Aim point and lens position are independent. Move the wrist less than the spot.
+pub fn frame(mut out: [f32], t: f32, mode: u32) -> u32 {
+    if out.len() < 24 { return 0 }
+    if mode==4 || mode==5 {projectionCut(mut out,t,mode);return 1}
+    let phase: f32 = t * motion.TAU / 9.0
+    let a: f32 = span(t,0.0,1.13)
+    let b: f32 = span(t,1.05,2.68)
+    let c: f32 = span(t,3.06,4.72)
+    let d: f32 = span(t,4.48,6.02)
+    let e: f32 = span(t,5.67,7.02)
+    let f: f32 = span(t,7.22,8.89)
+    let x: f32 = -0.19 - 0.83*a + 2.24*b - 2.06*c + 1.44*d - 1.36*e + 0.57*f
+    let z: f32 = 0.52 + 0.69*a - 1.70*b - 0.12*c + 1.63*d + 0.57*e - 1.07*f
+    let click: f32 = change(t,2.66)-change(t,2.89) + change(t,8.18)-change(t,8.41)
+    let swap: bool = mode == 0
+    let volts: f32 = (1.0-span(t,2.65,2.73)+span(t,2.84,2.93))
+                    *(1.0-span(t,8.16,8.24)+span(t,8.35,8.46))
+    out[0] = x + 0.055*(phase*4.0).sin()
+    out[1] = 0.31 + 0.09*(phase*2.0).sin()
+    out[2] = z + 0.065*(phase*5.0).sin()
+    out[3] = 2.48 + 0.24*x + 0.11*(phase*2.0).sin()
+    out[4] = 2.17 - 0.12*z + 0.065*(phase*3.0).cos() - (if swap { 0.10*click } else { 0.0 })
+    out[5] = 2.62 + 0.17*z + 0.11*phase.sin()
+    out[6] = if swap { volts } else { 1.0 }
+    out[7] = if swap { if t >= 2.79 && t < 8.30 { 2.0 } else { 1.0 } } else { mode.to_f32() }
+    out[8] = phase
+    out[9] = 0.04*phase.sin()
+    out[10] = 0.035*(phase*2.0).cos()
+    out[11] = 0.1*(phase*3.0).sin() + 0.15*x
+    // A complete circuit ends unseen, beyond the farthest point of the beam.
+    out[12] = -4.85 + t*1.02
+    out[13] = 4.15 - t*0.92
+    out[14] = -5.2 + t*1.16
+    out[15] = 5.95 - t*1.18
+    out[22] = 7.72 - t*1.31
+    out[23] = -7.91 + t*1.16
+    1
+}
+
+/// Preserve angular velocity across pointer events using Anomaly's damped springs.
+pub fn follow(mut out: [f32], delta: f32, x: f32, y: f32, z: f32) -> u32 {
+    if out.len() < 24 { return 0 }
+    for i in 0..3u64 {
+        let target: f32 = if i == 0 { x } else if i == 1 { y } else { z }
+        let p: motion.Pose = motion.sample(motion.TRAIL.enter, out[16+i], out[19+i], target, delta)
+        out[16+i] = p.x
+        out[19+i] = p.v
+    }
+    1
+}

@@ -1,0 +1,68 @@
+namespace bake
+
+// Uncompressed staging table. Keep the GPU record offsets and pass boundaries explicit.
+fn entry(mut out:Vec<u8>,slot:u64,bytes:u64,w:u64,h:u64) {
+    let k=32+slot*16
+    let start=out.len().to_u32()
+    out.put_u32_le(k,start);out.put_u32_le(k+4,bytes.to_u32())
+    out.put_u32_le(k+8,w.to_u32());out.put_u32_le(k+12,h.to_u32())
+}
+fn geometry(mut out:Vec<u8>,m:Mesh) {
+    out.put_u32_le(0,0x534c3031)
+    out.put_u32_le(4,m.common);out.put_u32_le(8,m.casters)
+    out.put_u32_le(12,m.i.len().to_u32());out.put_u32_le(16,count(m));out.put_u32_le(20,12)
+    entry(mut out,0,m.v.len()*4,0,0)
+    for i in 0..m.v.len() {out.push_u32_le(m.v[i].to_bits())}
+    entry(mut out,1,m.i.len()*4,0,0)
+    for i in 0..m.i.len() {out.push_u32_le(m.i[i])}
+}
+fn field32(bytes:[u8], at:u64) -> u64 {
+    bytes[at].to_u64() | (bytes[at+1].to_u64()<<8) |
+        (bytes[at+2].to_u64()<<16) | (bytes[at+3].to_u64()<<24)
+}
+
+// SL02 keeps the slot table and prefixes every block with its compressed
+// byte count. Independent blocks bound temporary memory at load time.
+fn packScene(src:[u8]) -> Vec<u8> fails {lz4.Error} {
+    let out:Vec<u8>=Vec.with_capacity(6000000)
+    for i in 0..256u64 {out.push(src[i])}
+    out.put_u32_le(0,0x534c3032)
+    for i in 0..12u64 {
+        let at=32+i*16
+        let start=field32(src,at)
+        let n=field32(src,at+4)
+        let block=lz4.compress_block(src[start..start+n])?
+        let back=lz4.decompress_block(block,n)?
+        if back.len()!=n {return Vec.new()}
+        for j in 0..n { if back[j]!=src[start+j] {return Vec.new()} }
+        let location=out.len().to_u32()
+        out.put_u32_le(at,location)
+        out.push_u32_le(block.len().to_u32())
+        for b in block {out.push(b)}
+    }
+    out
+}
+pub fn main() -> u8 needs { std.sys.Fs } fails { std.sys.IoError, lz4.Error } {
+    let out:Vec<u8>=Vec.filled(256,0)
+    out.reserve(44000000)
+    let m=empty()
+    shared(mut m)
+    city(mut m)
+    // The native shadow cache keys the five blocks (0) and wheel rim (7).
+    // Refuse a new caster until its model is also in that key.
+    for i in 0..m.casters.to_u64() {
+        let part=m.v[m.i[i].to_u64()*16+7]
+        if part!=0.0 && part!=7.0 {return 17}
+    }
+    geometry(mut out,m)
+    let err=textures(mut out,m)
+    if err!=0 {return err}
+    let packed=packScene(out)?
+    if packed.len()<=256 {return 16}
+    let gaugeFile=sfnt(false); let foundryFile=sfnt(true)
+    if sfSum(gaugeFile)!=0xb1b0afba || sfSum(foundryFile)!=0xb1b0afba {return 18}
+    std.sys.Fs.write("SLGauge-Regular.ttf",gaugeFile)?
+    std.sys.Fs.write("SLFoundry-Regular.ttf",foundryFile)?
+    std.sys.Fs.write("stage.lz4",packed)?
+    0
+}

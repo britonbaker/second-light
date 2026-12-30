@@ -1,0 +1,122 @@
+namespace shade
+
+fn screen(id: u32) -> FullVary {
+    let uv: V2 = v2(f_from_u((id << 1u32) & 2u32), f_from_u(id & 2u32))
+    return make_full_vary(join2ff(add2(mul2(uv, v2(2.0, -2.0)), v2(-1.0, 1.0)), 0.0, 1.0), uv)
+}
+
+// Nine taps build a level of the glow pyramid.
+fn pyramid(g: Frame, v: FullVary) -> V4 {
+    let size: V2 = float_dims(dimensions(g.src))
+    if g.u.options.z < 1.0 {
+        return splat4(0.0)
+    }
+    let dx: V2 = v2(1.0 / size.x, 0.0)
+    let dy: V2 = v2(0.0, 1.0 / size.y)
+    let c: V3 = splat3(0.0)
+    for j in -1i32..2i32 {
+        for i in -1i32..2i32 {
+            let w: f32 = f_from_i((2 - abs_i(j)) * (2 - abs_i(i)))
+            c = add3(c, mul3f(xyz4(sample_lod(g.src, add2(v.uv, mulf2(1.34, add2(mul2f(dx, f_from_i(i)),
+                mul2f(dy, f_from_i(j))))), 0.0)), w))
+        }
+    }
+    return join3f(div3f(c, 16.0), 1.0)
+}
+
+fn grade(c: V3) -> V3 {
+    let x: V3 = max3(c, splat3(0.0))
+    return clamp3(div3(mul3(x, add3f(mulf3(2.51, x), 0.03)), add3f(mul3(x, add3f(mulf3(2.43, x), 0.59)), 0.14)),
+        splat3(0.0), splat3(1.0))
+}
+
+// Integrate forward scatter only up to the first visible surface.
+fn haze(g: Frame, q: V2, d: f32, seed: f32) -> V3 {
+    if g.u.lamp.w == 0.0 {
+        return splat3(0.0)
+    }
+    let clip: V4 = project(g.u.inv_vp, join2ff(add2(mul2(q, v2(2.0, -2.0)), v2(-1.0, 1.0)), 1.0, 1.0))
+    let ray: V3 = normalize3(sub3(div3f(xyz4(clip), clip.w), xyz4(g.u.eye)))
+    let offset: V3 = sub3(xyz4(g.u.eye), xyz4(g.u.lamp))
+    let a: f32 = dot3(neg3(offset), ray)
+    let near_t: f32 = max_f(0.0, a - 0.85)
+    let far_t: f32 = min_f(d, a + 6.0)
+    if far_t < near_t {
+        return splat3(0.0)
+    }
+    // Reject rays beyond the widest possible beam radius first.
+    let axis: V3 = xyz4(g.u.axis)
+    let axial_origin: f32 = dot3(offset, axis)
+    let axial_rate: f32 = dot3(ray, axis)
+    let limit: f32 = axial_origin + max_f(near_t * axial_rate, far_t * axial_rate)
+    let lateral: V3 = sub3(offset, mul3f(axis, axial_origin))
+    let direction: V3 = sub3(ray, mul3f(axis, axial_rate))
+    let sq_rate: f32 = dot3(direction, direction)
+    let nearest: f32 = clamp(-dot3(lateral, direction) / max_f(sq_rate, 0.00000001), near_t, far_t)
+    let miss: V3 = add3(lateral, mul3f(direction, nearest))
+    let slope: f32 = sqrt_f(1.0 - g.u.axis.w * g.u.axis.w) / g.u.axis.w
+    let radius: f32 = 0.196 + (slope + 0.002) * max_f(0.0, limit)
+    if limit < -0.01 || (g.u.axis.w >= 0.94 && sq_rate > 0.00000001 && dot3(miss, miss) > radius * radius) {
+        return splat3(0.0)
+    }
+    let step_len: f32 = (far_t - near_t) / 32.0
+    // Solve the expanded cone against the view ray. An orthogonal cut
+    // has a bounded interval. Nearly axial rays keep the full schedule.
+    // Indices refer to the original 32 samples, including their jitter.
+    let first: i32 = 0i32
+    let stop: i32 = 32i32
+    let rate: f32 = axial_rate * slope
+    let quadratic: f32 = sq_rate - rate * rate
+    if quadratic > 0.002 && step_len > 0.0001 {
+        let outset: f32 = 0.188 + axial_origin * slope
+        let linear: f32 = dot3(lateral, direction) - outset * rate
+        let constant: f32 = dot3(lateral, lateral) - outset * outset
+        let determinant: f32 = linear * linear - quadratic * constant
+        if determinant < -0.00012 {
+            return splat3(0.0)
+        }
+        let extent: f32 = sqrt_f(max_f(0.0, determinant) + 0.00012)
+        let left: f32 = (-linear - extent) / quadratic
+        let right: f32 = (-linear + extent) / quadratic
+        first = i_from_f(clamp((left - near_t) / step_len - seed - 0.5, 0.0, 32.0))
+        stop = i_from_f(clamp((right - near_t) / step_len - seed + 1.5, 0.0, 32.0))
+    }
+    let sum: f32 = 0.0
+    for i in first..stop {
+        let j: f32 = near_t + (f_from_i(i) + seed) * step_len
+        let p: V3 = add3(offset, mul3f(ray, j))
+        let along: f32 = dot3(p, xyz4(g.u.axis))
+        let width: f32 = 0.184 + along * slope
+        let r: f32 = dot3(p, p) - along * along
+        if along > 0.0 && r < width * width {
+            let radial: f32 = 1.0 - smooth(0.63, 1.0, r / (width * width))
+            let edge: f32 = exp_f(-12.0 * abs_f(r / (width * width) - 0.73))
+            sum = sum + (radial + 0.27 * edge) * step_len / (0.117 + along * along)
+        }
+    }
+    if inspection_lamp(g) {
+        return mul3f(v3(0.021, 0.0202, 0.0184), sum * g.u.lamp.w)
+    }
+    return mul3f(mul3f(mul3f(v3(0.020, 0.021, 0.023), sum), g.u.lamp.w), select(1.0, 0.72, g.u.options.x == 2.0))
+}
+
+// Composite in linear light, then apply the display curve and loopable grain.
+fn finish(g: Frame, v: FullVary) -> V4 {
+    let q: V2 = v.uv
+    let xy: V2 = sub2f(q, 0.5)
+    let sample0: V4 = sample_lod(g.src, q, 0.0)
+    if g.u.eye.w < 0.0 {
+        return tabletop_display(g, q, sample0)
+    }
+    let grain_tick: f32 = f_from_u(u_from_f(round_f(g.u.options.y * (270.0 / 6.2831853))) % 270u32)
+    let seed: f32 = hash2(add2(floor2(xy4(v.pixel)), v2(grain_tick * 0.969, grain_tick * 0.808)))
+    let mist: V3 = haze(g, q, abs_f(sample0.w), seed)
+    let near: V3 = xyz4(sample_lod(g.near_glow, q, 0.0))
+    let far: V3 = xyz4(sample_lod(g.far_glow, q, 0.0))
+    let vignette: f32 = 1.0 - 0.71 * dot2(xy, xy)
+    let glow: V3 = mul3f(add3(mul3f(near, 0.122), mul3f(far, 0.154)), select(0.52,
+        0.52 + 0.48 * g.u.lamp.w, g.u.options.x == 2.0))
+    let mapped: V3 = grade(mul3f(add3(add3(xyz4(sample0), mist), glow), vignette))
+    let gamma: V3 = max3(splat3(0.0), sub3f(mulf3(1.055, pow3(mapped, splat3(1.0 / 2.4))), 0.055))
+    return join3f(add3f(add3(mul3f(gamma, 0.986), v3(0.024, 0.025, 0.030)), 0.007 * (seed - 0.5)), 1.0)
+}

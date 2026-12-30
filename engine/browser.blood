@@ -1,0 +1,152 @@
+namespace projection
+
+// The only foreign functions. Numeric slots keep browser object lifetimes
+// explicit and avoid pointers to managed objects. All property names are
+// immutable b"..." literals. Values and dynamic strings are never interned.
+extern service Host {
+    fn object(out:u32) = "h_obj";
+    fn list0(out:u32) = "h_list0";
+    fn list1(out:u32,a:u32) = "h_list1";
+    fn list2(out:u32,a:u32,b:u32) = "h_list2";
+    fn list3(out:u32,a:u32,b:u32,c:u32) = "h_list3";
+    fn list4(out:u32,a:u32,b:u32,c:u32,d:u32) = "h_list4";
+    fn copy(out:u32,src:u32) = "h_copy";
+    fn val(out:u32,v:f64) = "h_val";
+    fn boolean(out:u32,v:bool) = "h_bool";
+    fn text(out:u32,v:[u8]) = "h_text";
+    fn drop(first:u32,end:u32) = "h_drop";
+    fn bytes(out:u32,v:[u8]) = "h_bytes";
+    fn words(out:u32,v:[u32]) = "h_words";
+    fn floats(out:u32,v:[f32]) = "h_floats";
+    fn read(src:u32,mut v:[u8]) = "h_read";
+    fn readWords(src:u32,mut v:[u32]) = "h_read32";
+    fn get(out:u32,src:u32,k:[u8]) = "h_get";
+    fn set(dst:u32,k:[u8],src:u32) = "h_set";
+    fn number(src:u32,k:[u8])->f64 = "h_number";
+    fn num(src:u32)->f64 = "h_num";
+    fn ok(src:u32)->bool = "h_ok";
+    fn equals(src:u32,v:[u8])->bool = "h_equals";
+    fn call0(out:u32,src:u32,k:[u8]) = "h_call0";
+    fn call1(out:u32,src:u32,k:[u8],a:u32) = "h_call1";
+    fn call2(out:u32,src:u32,k:[u8],a:u32,b:u32) = "h_call2";
+    fn call3(out:u32,src:u32,k:[u8],a:u32,b:u32,c:u32) = "h_call3";
+    fn call4(out:u32,src:u32,k:[u8],a:u32,b:u32,c:u32,d:u32) = "h_call4";
+    fn attempt(out:u32,src:u32,k:[u8],args:u32)->bool = "h_try";
+    fn construct(out:u32,src:u32,args:u32)->bool = "h_new";
+    fn callback(out:u32,code:u32,tag:u32) = "h_callback";
+    fn fork(module:u32,code:u32)->u32 = "h_fork";
+}
+priv const REALM:u32=1
+priv const ARG:u32=2
+priv const MODULE:u32=3
+priv const DOC:u32=4
+priv const NAV:u32=5
+priv const CLOCK:u32=6
+priv const DECK:u32=7
+priv const DISPLAY:u32=8
+priv const STAGE:u32=9
+priv const CANVAS:u32=10
+priv const MOVIE:u32=11
+priv const POSTER:u32=12
+priv const PANEL:u32=13
+priv const SAFE:u32=14
+priv const INITIAL:u32=15
+priv const GPU:u32=16
+priv const READY_DEVICE:u32=17
+priv const SCENE_PENDING:u32=18
+priv const TIMEOUT:u32=19
+priv const INPUT:u32=20
+priv const CORE:u32=21
+priv const DATA:u32=23
+priv const STYLE:u32=25
+priv const ITEM:u32=26
+priv const TEMP:u32=27
+priv const SUCCESS:u32=28
+priv const FAILURE:u32=29
+priv const VALUE:u32=30
+priv const TRUE:u32=31
+priv const FALSE:u32=32
+priv const ZERO:u32=33
+priv const ONE:u32=34
+priv const TWO:u32=35
+priv const THREE:u32=36
+priv const BOXED_TEXT:u32=37
+priv const ARGUMENTS:u32=38
+
+// Keep argument selection here. No script inspects a pointer or builds
+// a call list. The compiler specializes fixed-size call sites.
+@inline priv fn listOf(out:u32,slots:[u32]) needs {Host} {
+    if slots.len()==0 {Host.list0(out)}
+    else if slots.len()==1 {Host.list1(out,slots[0])}
+    else if slots.len()==2 {Host.list2(out,slots[0],slots[1])}
+    else if slots.len()==3 {Host.list3(out,slots[0],slots[1],slots[2])}
+    else {assert slots.len()==4;Host.list4(out,slots[0],slots[1],slots[2],slots[3])}
+}
+@inline priv fn invoke(out:u32,owner:u32,key:[u8],slots:[u32]) needs {Host} {
+    if slots.len()==0 {Host.call0(out,owner,key)}
+    else if slots.len()==1 {Host.call1(out,owner,key,slots[0])}
+    else if slots.len()==2 {Host.call2(out,owner,key,slots[0],slots[1])}
+    else if slots.len()==3 {Host.call3(out,owner,key,slots[0],slots[1],slots[2])}
+    else {assert slots.len()==4;Host.call4(out,owner,key,slots[0],slots[1],slots[2],slots[3])}
+}
+// Reflect.get expects an object. Only primitive string receivers need
+// conversion. The common DOM, WebGPU and audio calls already have objects.
+priv fn invokeText(out:u32,source:u32,key:[u8],slots:[u32]) needs {Host} {
+    invoke(BOXED_TEXT,REALM,b"Object",[source])
+    invoke(out,BOXED_TEXT,key,slots)
+    Host.copy(BOXED_TEXT,0)
+}
+priv fn attempt(out:u32,owner:u32,key:[u8],slots:[u32])->bool needs {Host} {
+    listOf(ARGUMENTS,slots)
+    let ok=Host.attempt(out,owner,key,ARGUMENTS)
+    Host.copy(ARGUMENTS,0)
+    ok
+}
+priv fn construct(out:u32,ctor:u32,slots:[u32])->bool needs {Host} {
+    listOf(ARGUMENTS,slots)
+    let ok=Host.construct(out,ctor,ARGUMENTS)
+    Host.copy(ARGUMENTS,0)
+    ok
+}
+
+@inline priv fn setText(dst:u32,name:[u8],value:[u8]) needs {Host} {
+    Host.text(VALUE,value);Host.set(dst,name,VALUE)
+}
+@inline priv fn setNum(dst:u32,name:[u8],value:f64) needs {Host} {
+    Host.val(VALUE,value);Host.set(dst,name,VALUE)
+}
+@inline priv fn setFlag(dst:u32,name:[u8],value:bool) needs {Host} {
+    Host.set(dst,name,if value {TRUE} else {FALSE})
+}
+@inline priv fn attr(out:u32,owner:u32,property:[u8]) needs {Host} {
+    Host.get(TEMP,owner,b"dataset");Host.get(out,TEMP,property)
+}
+@inline priv fn byId(out:u32,id:[u8]) needs {Host} {
+    Host.text(VALUE,id);invoke(out,DOC,b"getElementById",[VALUE])
+}
+@inline priv fn onEvent(obj:u32,name:[u8],code:u32,tag:u32) needs {Host} {
+    Host.text(VALUE,name);Host.callback(SUCCESS,code,tag)
+    invoke(0,obj,b"addEventListener",[VALUE,SUCCESS])
+}
+@inline priv fn then(promise:u32,code:u32,tag:u32,err:u32) needs {Host} {
+    Host.callback(SUCCESS,code,tag);Host.callback(FAILURE,err,tag)
+    invoke(0,promise,b"then",[SUCCESS,FAILURE])
+}
+@inline priv fn ignoreRejection(promise:u32) needs {Host} {
+    if Host.ok(promise) {
+        Host.callback(FAILURE,99,0)
+        invoke(0,promise,b"catch",[FAILURE])
+    }
+}
+@inline priv fn truth(obj:u32,name:[u8])->bool needs {Host} {
+    Host.get(VALUE,obj,name)
+    Host.ok(VALUE)
+}
+@inline priv fn typeIs(obj:u32,name:[u8],value:[u8])->bool needs {Host} {
+    Host.get(VALUE,obj,name)
+    Host.equals(VALUE,value)
+}
+@inline priv fn timeMs()->f64 needs {Host} {
+    invoke(VALUE,CLOCK,b"now",[])
+    Host.num(VALUE)
+}

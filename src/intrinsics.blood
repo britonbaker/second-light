@@ -1,0 +1,61 @@
+namespace shade
+
+// Vocabulary shared with math.blood and sampling.blood. Other calls
+// refer to ordinary functions defined in the same set of kernels.
+fn operation(name: str) -> str {
+    if name == "abs2" || name == "abs_f" || name == "abs_i" { return "abs" }
+    if name == "add2" || name == "add2f" || name == "add3" || name == "add3f" || name == "add4" { return "+" }
+    if name == "box" || name == "column" || name == "lane" || name == "lane4" || name == "model" || name == "model_u" || name == "particle" { return "index" }
+    if name == "clamp3" { return "clamp" }
+    if name == "compare_depth" { return "depth" }
+    if name == "scale4" || name == "compose" || name == "mul2" || name == "mul2f" || name == "mul3" || name == "mul3f" || name == "mulf2" || name == "mulf3" || name == "project" || name == "transform2" { return "*" }
+    if name == "cos_f" { return "cos" }
+    if name == "dimensions" { return "textureDimensions" }
+    if name == "distance2" || name == "distance3" { return "distance" }
+    if name == "div2f" || name == "div3" || name == "div3f" { return "/" }
+    if name == "dot2" || name == "dot3" { return "dot" }
+    if name == "either" { return "any" }
+    if name == "exp_f" { return "exp" }
+    if name == "f_from_i" || name == "f_from_u" { return "f32" }
+    if name == "float_dims" || name == "splat2" || name == "v2" { return "vec2f" }
+    if name == "floor2" || name == "floor_f" { return "floor" }
+    if name == "fract2" || name == "fract3" || name == "fract_f" { return "fract" }
+    if name == "grad_x" { return "dpdx" }
+    if name == "grad_y" { return "dpdy" }
+    if name == "greater2" { return ">" }
+    if name == "i_from_f" { return "i32" }
+    if name == "v4" || name == "join2ff" || name == "join3f" || name == "splat4" { return "vec4f" }
+    if name == "length2" || name == "length3" { return "length" }
+    if name == "less2" { return "<" }
+    if name == "log2_f" { return "log2" }
+    if name == "make_flurry" { return "Flurry" }
+    if name == "make_full_vary" { return "FullVary" }
+    if name == "make_spark" { return "Spark" }
+    if name == "make_vary" { return "Vary" }
+    if name == "mat2" { return "mat2x2f" }
+    if name == "max2" || name == "max3" || name == "max_f" { return "max" }
+    if name == "min3" || name == "min_f" { return "min" }
+    if name == "mix3" { return "mix" }
+    if name == "neg3" { return "neg" }
+    if name == "normalize3" { return "normalize" }
+    if name == "pow3" || name == "pow_f" { return "pow" }
+    if name == "reflect3" { return "reflect" }
+    if name == "round_f" { return "round" }
+    if name == "sample_lod" { return "sample" }
+    if name == "select3" || name == "select_i" { return "select" }
+    if name == "signum" { return "sign" }
+    if name == "sin_f" { return "sin" }
+    if name == "smooth" { return "smoothstep" }
+    if name == "splat3" || name == "v3" { return "vec3f" }
+    if name == "sqrt_f" { return "sqrt" }
+    if name == "step_at" { return "step" }
+    if name == "sub2" || name == "sub2f" || name == "sub3" || name == "sub3f" || name == "subf2" { return "-" }
+    if name == "u_from_f" || name == "u_from_i" { return "u32" }
+    if name == "xy3" || name == "xy4" { return ".xy" }
+    if name == "xyx2" { return ".xyx" }
+    if name == "xyz4" { return ".xyz" }
+    if name == "xz3" || name == "xz4" { return ".xz" }
+    if name == "yzx3" { return ".yzx" }
+    if name == "zx3" { return ".zx" }
+    name.clone()
+}

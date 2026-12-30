@@ -1,0 +1,123 @@
+namespace projection
+
+// Native Blood recorder. Consume the exposure module’s
+// limited-range BT.709 NV12 output from the browser and encode both
+// elementary streams in Blood. No runtime codec or media service required.
+const IGNITE:f32=0.216
+const CLICK_AT:f32=1.58
+const CHART_HOLD:f32=2.0
+const BLACKOUT:f32=0.131
+const RELEASE:f32=8.554
+const PIXELS:u64=FRAME_W*FRAME_H
+const MB_W:u64=FRAME_W/16
+const MB_H:u64=FRAME_H/16
+const UV_W:u64=FRAME_W/2
+@inline fn ramp(a:f32,b:f32,x:f32)->f32 {
+    let t=std.num.clamp((x-a)/(b-a),0.0,1.0)
+    t*t*(3.0-2.0*t)
+}
+fn record()->u8 needs {std.sys.Net,std.sys.Poll,std.sys.Random,std.sys.Clock,std.sys.Fs,std.sys.Env,std.sys.Process,std.tasks.Tasks,std.sys.Stdio} fails {std.sys.IoError} {
+    let args=std.os.args()
+    if args.len()==1 && args[0]=="steps" {return audition()?}
+    let short=args.len()>0 && args[0]=="test"
+    let study=args.len()>0 && args[0]=="study"
+    let closeup=args.len()>0 && args[0]=="district"
+    let continuity=args.len()>0 && args[0]=="continuity"
+    let master=study || closeup || continuity || (args.len()>0 && args[0]=="master")
+    let direct=args.len()>=2 && (args[1]=="direct" || args[1]=="probe")
+    let probe=direct && args[1]=="probe"
+    if direct && (continuity || short) {return 56}
+    let qp=if master {16u32} else {22u32}
+    let frames=if closeup {CITY_FRAMES} else if study {STUDY_FRAMES} else if short {30u64} else if direct || FRAME_W==FRAME_H {STORY_FRAMES} else {MAX_FRAMES}
+    if FRAME_W>1280 || FRAME_W%16!=0 || FRAME_H%16!=0 || MB_H<12 {return 80}
+    if master && FRAME_W!=FRAME_H {return 80}
+    let input=if closeup {"city-frames"} else if FRAME_W==FRAME_H {"square-frames"} else if FRAME_W<FRAME_H {"tall-frames"} else {"frames"}
+    let video=track(AVC);let audio=track(AAC)
+    video.frames=frames;audio.frames=frames
+    if direct && ((args[0]=="wide" && FRAME_W<=FRAME_H) || (args[0]=="portrait" && FRAME_W>=FRAME_H)) {return 56}
+    if direct && (args[0]=="cover" && (!probe || FRAME_W<=FRAME_H) || args[0]=="form" && (!probe || FRAME_W!=FRAME_H)) {return 56}
+    if direct && !master && args[0]!="wide" && args[0]!="portrait" && args[0]!="form" && args[0]!="cover" {return 56}
+    let id=if probe && args[0]=="cover" {6u32} else if probe && args[0]=="form" {5u32} else if closeup {4u32} else if study {3u32} else if FRAME_W==FRAME_H {2u32} else if FRAME_W<FRAME_H {1u32} else {0u32}
+    let samples=if frames==STORY_FRAMES || closeup {frames*samplesPerFrame(video)} else {MAX_FRAMES*1600}
+    let mix:Vec<f32>=Vec.filled(2*samples,0.0)
+    let dry:Vec<f32>=Vec.filled(2*samples,0.0)
+    if !study && !probe {
+        if closeup {
+            if streetMix(mut dry,mut mix)!=0 {return 81}
+        } else if frames==STORY_FRAMES {
+            if storyMix(mut dry,mut mix)!=0 {return 81}
+        } else if traceMix(mut dry,2.0,false,mut mix)!=0 {return 81}
+        for k in 0..samples {dry[2*k]=mix[k];dry[2*k+1]=mix[samples+k]}
+        if !soundLC(mut audio,dry[..frames*samplesPerFrame(video)*2])? {return 82}
+    }
+    let strips=makeStrips(12)
+    let prior:Vec<u8>=Vec.filled(PIXELS*3/2,0)
+    video.config=filmConfig(qp,cadence(video))
+    if direct {
+        let first=0u64;let stop=frames
+        if probe {
+            if args.len()!=4 {return 57}
+            let a=std.num.parse_u64(args[2]) ?? 999u64
+            let b=std.num.parse_u64(args[3]) ?? 999u64
+            first=a;stop=b
+        }
+        let code=online(mut video,mut strips,mut prior,id,qp,first,stop,probe)?
+        if code!=0 || probe {return code}
+    } else {
+    let source:Vec<u8>=if continuity {std.sys.Fs.read("out/original.mp4")?} else {Vec.new()}
+    let entries=sourceTable(source,video.config)
+    if continuity && entries[0]==0 {return 87}
+    for i in 0..frames {
+        if continuity && i<240 {
+            if !copyOriginal(mut video,source,entries,i) {return 88}
+            continue
+        }
+        let pixels=std.sys.Fs.read("out/$input/$i.nv12")?
+        if pixels.len()!=PIXELS*3/2 {return 83}
+        // The first independent picture after the city group is at 360.
+        // Compare the uncompressed final shot before using the original
+        // exposure. A real change of pose, sound clock or camera fails.
+        if continuity && i>=360 {
+            let priorTake=std.sys.Fs.read("out/control-frames/$i.nv12")?
+            if !samePicture(pixels,priorTake) {
+                std.sys.Stdio.write_out("Unexpected non-city edit at frame $i\n")?
+                return 86
+            }
+            if !copyOriginal(mut video,source,entries,i) {return 88}
+            continue
+        }
+        if (closeup || (frames==STORY_FRAMES && i>=260 && i<328)) && !districtImage(pixels,PIXELS,closeup) {
+            std.sys.Stdio.write_out("Incomplete winter image at frame $i\n")?
+            return 85
+        }
+        if i%60!=0 {previousPicture(strips,mut prior)}
+        encodeAvc(mut video,mut strips,pixels,prior,i,qp,3,2,true)
+        if i%60==0 {std.sys.Stdio.write_out("Frame $i of $frames\n")?}
+    }
+    }
+    let plan=if study {silentStudy(video)} else {arrange(video,audio)}
+    if plan.header.len()==0 {return 84}
+    let out:Vec<u8>=Vec.with_capacity(byteCount(video)+byteCount(audio)+plan.header.len())
+    out.push_bytes(plan.header)
+    for id in plan.order {
+        if id<65536 {out.push_bytes(video.packets[id.to_u64()].bytes)}
+        else {out.push_bytes(audio.packets[(id-65536).to_u64()].bytes)}
+    }
+    let name=if FRAME_W<FRAME_H {if short {"test-tall"} else if master {"Second Light - Portrait"} else {"portrait"}} else if short {"test-wide"} else if master {"Second Light - Crossing"} else {"fallback"}
+    if FRAME_W==FRAME_H {name=if master {"Second Light - The Pickup - Blood"} else if short {"test-square"} else {"square"}}
+    if closeup {name="Second Light - Snow District"}
+    if study {name="Second Light - Projection Study"}
+    std.sys.Fs.write_atomic("out/$name.mp4",out)?
+    std.sys.Stdio.write_out("Saved $name, ${out.len()} bytes\n")?
+    0
+}
+pub fn main()->u8 needs {std.sys.Net,std.sys.Poll,std.sys.Random,std.sys.Clock,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Stdio} fails {std.sys.IoError} {
+    provide {std.tasks.PoolTasks} {record()?}
+}
+
+@inline @overflow(wrap)
+fn dice(key:u32)->f32 {
+    let v:u32=(key ^ (key >> 16))*2246822519u32
+    v=(v ^ (v >> 13))*3266489917u32
+    ((v ^ (v >> 16)) >> 8).to_f32()/16777216.0
+}

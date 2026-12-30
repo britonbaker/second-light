@@ -1,0 +1,9 @@
+Package {
+    name: "second-light-exposure"
+    src: "."
+    entry: "exposure.expose"
+    deps: []
+    caps: []
+    test_caps: []
+    ffi: Ffi {symbols:["expose","shutter_time","sample_count","actor_offset","square_samples","square_time","square_actor","take_field","take_samples","take_time","take_offset"]}
+}

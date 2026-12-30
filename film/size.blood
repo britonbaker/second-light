@@ -1,0 +1,4 @@
+namespace projection
+// Both codec variants have whole 16x16 macroblocks. The largest is 80 columns.
+const FRAME_W:u64=1280
+const FRAME_H:u64=720

@@ -1,0 +1,142 @@
+namespace projection
+
+// Wide. Build nine closed surfaces once in the temporary scene decoder.
+// The remaining player keeps only its GPU geometry and 18 joint transforms.
+priv const WIDTH_STEPS:u64=224
+priv const SECTIONS:u64=31
+priv const ROW_STEPS:u64=5
+priv const BODY_LOOPS:u64=(SECTIONS-1)*ROW_STEPS-1
+priv const EYE_STEPS:u64=40
+priv const EYE_LOOPS:u64=23
+priv const ORBIT_STEPS:u64=72
+priv const ORBIT_LOOPS:u64=24
+priv const BODY_COUNT:u64=BODY_LOOPS*WIDTH_STEPS+2
+priv const ORBIT_COUNT:u64=ORBIT_STEPS*ORBIT_LOOPS+2
+priv const EYE_COUNT:u64=EYE_STEPS*EYE_LOOPS+2
+priv const ACTOR_VERTS:u64=BODY_COUNT+4*(ORBIT_COUNT+EYE_COUNT)
+priv const ACTOR_IDS:u64=(ACTOR_VERTS-18)*6
+priv const WIDE_JOINTS:u64=18
+priv const EYES:[[f32;3];4]=[[-1.42,2.42,1.75],[1.3,2.3,1.9],[3.18,1.72,1.35],[-3.42,1.52,1.3]]
+priv const GLOBE_SIZE:[f32;4]=[1.36,1.05,0.7,0.58]
+priv const SOCKET_AXIS:[f32;4]=[0.0872,-0.0872,-0.2756,0.3090]
+priv const LID_DROOP:f32=0.38
+priv const LID_LIFT:f32= -0.103
+
+// Horizontal sections, from the tucked base to the crown.
+// Height, half-width, side depth, front and back. The belly leans
+// behind the skull before any gait deformation is applied.
+priv const SPINDLE:[[f32;5];31]=[
+    [-6.03,0.0,-2.7,-2.7,-2.7],
+    [-5.985,0.9,-2.53,-1.91,-3.37],
+    [-5.8,2.03,-2.26,-0.6,-4.04],
+    [-5.48,3.09,-1.96,0.62,-4.37],
+    [-5.1,3.82,-1.39,1.64,-4.48],
+    [-4.72,4.37,-0.97,2.41,-4.43],
+    [-4.18,4.82,-0.54,3.18,-4.38],
+    [-3.64,5.08,-0.26,3.71,-4.18],
+    [-3.12,5.2,-0.12,4.04,-4.05],
+    [-2.65,5.22,-0.08,4.25,-3.95],
+    [-2.38,5.2,-0.05,4.24,-3.88],
+    [-2.1,5.14,-0.07,4.24,-3.86],
+    [-1.82,5.08,-0.09,4.25,-3.82],
+    [-1.56,5.03,-0.08,4.24,-3.78],
+    [-1.39,4.99,-0.06,4.135,-3.75],
+    [-1.24,4.95,-0.05,4.07,-3.73],
+    [-1.09,4.92,-0.045,4.085,-3.71],
+    [-0.94,4.89,-0.05,4.03,-3.69],
+    [-0.68,4.87,-0.03,3.92,-3.66],
+    [-0.3,4.83,-0.01,3.86,-3.62],
+    [0.12,4.76,-0.04,3.77,-3.52],
+    [0.48,4.6,-0.075,3.68,-3.4],
+    [0.9,4.34,-0.094,3.48,-3.22],
+    [1.26,4.06,-0.147,3.22,-3.05],
+    [1.6,3.7,-0.205,2.86,-2.86],
+    [1.899,3.19,-0.33,2.38,-2.56],
+    [2.13,2.6,-0.403,1.915,-2.09],
+    [2.35,1.95,-0.43,1.37,-1.7],
+    [2.52,1.2,-0.44,0.62,-1.2],
+    [2.61,0.53,-0.45,-0.02,-0.76],
+    [2.63,0.0,-0.46,-0.46,-0.46]
+]
+
+@inline priv fn hermite(a:f32,b:f32,c:f32,d:f32,t:f32)->f32 {
+    b+0.5*t*((c-a)+t*((2.0*a-5.0*b+4.0*c-d)+t*(3.0*(b-c)+d-a)))
+}
+priv fn bellyBand(j:u64)->[f32;5] {
+    let i=j/ROW_STEPS
+    let t=(j%ROW_STEPS).to_f32()/ROW_STEPS.to_f32()
+    let band=SPINDLE[i]
+    let before=if i==0 {0u64} else {i-1}
+    for k in 0..5u64 {
+        band[k]=hermite(SPINDLE[before][k],SPINDLE[i][k],SPINDLE[i+1][k],SPINDLE[std.num.min(i+2,SECTIONS-1)][k],t)
+    }
+    band
+}
+
+@inline priv fn skinPoint(mut v:[f32],j:u64,p:[f32;3],ambient:f32,lip:f32,pigment:f32,eye:f32) {
+    let a=j*16
+    for k in 0..3u64 {v[a+k]=p[k]}
+    v[a+3]=13.0;v[a+7]=2.0
+    for k in 0..3u64 {v[a+4+k]=0.0}
+    for k in 0..4u64 {v[a+8+k]=0.0}
+    v[a+12]=sat(ambient);v[a+13]=sat(lip);v[a+14]=sat(pigment);v[a+15]=eye
+}
+@inline priv fn skinJoint(mut v:[f32],j:u64,slot:u64,bone:u32,q:u32) {
+    v[j*16+8+slot]=(bone*256+q).to_f32()
+}
+priv fn spineWeights(mut v:[f32],j:u64,y:f32,front:f32) {
+    // Only the forward pads follow the jaw. Trailing rings use a soft
+    // compact partition up the bend, summing to exactly 255 per vertex.
+    let jaw=ramp(-5.18,-2.45,y)*(1.0-ramp(-1.64,-1.06,y))*ramp(0.21,0.92,front)
+    let w=(235.0*jaw+0.5).to_u32()
+    let chain=if y<= -4.25 {1.0*ramp(-5.64,-4.28,y)}
+        else if y<= -2.97 {1.0+ramp(-4.25,-2.97,y)}
+        else if y<= -1.78 {2.0+ramp(-2.97,-1.78,y)}
+        else {3.0+ramp(-1.78,0.41,y)}
+    let a=std.num.min(3u32,chain.to_u32())
+    let b=((255-w).to_f32()*(chain-a.to_f32())+0.5).to_u32()
+    skinJoint(mut v,j,0,a,255-w-b)
+    skinJoint(mut v,j,1,a+1,b)
+    skinJoint(mut v,j,2,5,w)
+}
+@inline priv fn corner(mut f:[u32],mut cursor:u64,a:u64,b:u64,c:u64,flip:bool) {
+    f[cursor]=a.to_u32()
+    f[cursor+1]=(if flip {c} else {b}).to_u32()
+    f[cursor+2]=(if flip {b} else {c}).to_u32()
+    cursor+=3
+}
+
+priv fn rings(mut f:[u32],mut cursor:u64,base:u64,steps:u64,loops:u64,flip:bool) {
+    let end=base+1+loops*steps
+    for i in 0..loops {
+        let start=base+1+i*steps
+        for k in 0..steps {
+            let a=start+k;let b=start+(k+1)%steps
+            if i==0 {corner(mut f,mut cursor,base,b,a,flip)}
+            if i+1==loops {corner(mut f,mut cursor,a,b,end,flip)}
+            else {
+                corner(mut f,mut cursor,a,b,a+steps,flip)
+                corner(mut f,mut cursor,a+steps,b,b+steps,flip)
+            }
+        }
+    }
+}
+@inline priv fn vectorBetween(v:[f32],a:u64,b:u64)->[f32;3] {
+    [v[b]-v[a],v[b+1]-v[a+1],v[b+2]-v[a+2]]
+}
+priv fn skinNormals(mut v:[f32],f:[u32],n:u64) {
+    // Use the final closed pose to obtain area-weighted normals and then
+    // undo the eyelid angle. The shader restores that same angle at draw.
+    for i in 0..(f.len()/3) {
+        let a=f[3*i].to_u64()*16;let b=f[3*i+1].to_u64()*16;let c=f[3*i+2].to_u64()*16
+        let normal=cross(vectorBetween(v,a,b),vectorBetween(v,a,c))
+        for k in 0..3u64 {
+            v[a+4+k]+=normal[k];v[b+4+k]+=normal[k];v[c+4+k]+=normal[k]
+        }
+    }
+    for i in 0..n {
+        let a=i*16
+        let nor=unit([v[a+4],v[a+5],v[a+6]])
+        for k in 0..3u64 {v[a+4+k]=nor[k]}
+    }
+}

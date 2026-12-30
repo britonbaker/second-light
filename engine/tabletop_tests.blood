@@ -1,0 +1,66 @@
+namespace projection
+
+test "The opening stays on the survey camera and the moving light hits all 160 measured origins" {
+    let g:[f32;416]=[0.0;416]
+    let view:[f32;16]=[0.0;16]
+    for i in 0..160u64 {
+        tabletop(mut g,(i.to_f32()+0.5)/24.0,1024.0,0.0)
+        if i==0 {for k in 0..16u64 {view[k]=g[k]}}
+        for k in 0..16u64 {assert view[k]==g[k]}
+        assert g[51]<0.0 && g[60]==1.0 && g[55]==1.0 && g[91]==0.0
+        assert g[132]== -1.174 && g[133]==0.195 && g[134]==2.439
+        let x=g[392];let y=g[393];let z=g[394]
+        let depth=x*g[3]+y*g[7]+z*g[11]+g[15]
+        let u=360.0+360.0*(x*g[0]+y*g[4]+z*g[8]+g[12])/depth
+        let v=360.0-360.0*(x*g[1]+y*g[5]+z*g[9]+g[13])/depth
+        assert (u-LAMP_TRACK[i][0]).abs()<0.002 && (v-LAMP_TRACK[i][1]).abs()<0.002
+    }
+}
+test "The beam comes from the bezel after pickup and changes worlds under a common blackout" {
+    let g:[f32;416]=[0.0;416]
+    let worlds=[1.0f32,7.0,2.0,4.0]
+    let beats=[MAP_AT,SNOW_AT,TILE_AT]
+    for i in 0..3u64 {
+        let hit=beats[i]
+        tabletop(mut g,hit-0.084,1024.0,0.0)
+        assert g[60]==worlds[i] && g[55]==1.0
+        tabletop(mut g,hit+0.067,1024.0,0.0)
+        assert g[55]==0.0 && g[63]==0.0
+        tabletop(mut g,hit+0.21,1024.0,0.0)
+        assert g[60]==worlds[i+1] && g[55]==1.0
+        assert (g[60]==2.0)==(g[63]==1.0)
+        for j in 0..3u64 {assert (g[132+j]-0.14*g[128+j]-g[52+j]).abs()<0.00001}
+    }
+}
+test "The lens and carriage never trade places, even during pickup" {
+    let g:[f32;416]=[0.0;416]
+    for i in 0..480u64 {
+        tabletop(mut g,(i.to_f32()+0.5)/24.0,1024.0,0.0)
+        assert (g[59]-0.9673795).abs()<0.00001
+        assert g[395]==1.0
+        let d2=0.0f32
+        for j in 0..3u64 {
+            assert (g[132+j]-0.14*g[128+j]-g[52+j]).abs()<0.00001
+            assert (g[128+j]+4.3*g[56+j]).abs()<0.00001
+            let delta=g[392+j]-g[52+j]
+            d2+=delta*delta
+        }
+        if i>=177 && i<186 {
+            assert d2>1.0 && g[91]>0.55 && g[55]==1.0
+        }
+    }
+}
+test "Separate pose sampling cannot move the eye or the light and the return goes the other way" {
+    let a:[f32;416]=[0.0;416]
+    let b:[f32;416]=[0.0;416]
+    for wait in [0.0f32,RETURN_AFTER] {
+        let t=NOTICE_AT+wait+PASS_CENTRE
+        tabletop(mut a,t,1024.0,-0.013)
+        tabletop(mut b,t,1024.0,0.013)
+        assert crossing(a) && crossing(b)
+        assert a[149]==b[149] && a[150]==SURVEY_LANE && b[150]==SURVEY_LANE
+        assert a[150]> -6.4 && a[150]<a[70]-a[90]-2.0
+        for j in 0..64u64 {assert a[j]==b[j]}
+        if wait>0.0 {assert b[71]<a[71]} else {assert b[71]>a[71]}
+    }
+}

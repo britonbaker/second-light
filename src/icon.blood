@@ -1,0 +1,88 @@
+namespace shade
+
+// Rasterize the original flashlight icon directly at each shell resolution.
+// Work in the 128-unit design space, supersample, then store straight BGRA.
+fn icon_rgb(hex: u32) -> V3 {
+    v3((hex >> 16).to_f32(), ((hex >> 8) & 255).to_f32(), (hex & 255).to_f32())
+}
+fn rounded(p: V2, x: f32, y: f32, w: f32, h: f32, r: f32) -> bool {
+    let dx = max_f(0.0, abs_f(p.x - x - w * 0.5) - (w * 0.5 - r))
+    let dy = max_f(0.0, abs_f(p.y - y - h * 0.5) - (h * 0.5 - r))
+    dx * dx + dy * dy <= r * r
+}
+fn icon_sample(q: V2) -> V4 {
+    if !rounded(q, 2.0, 2.0, 124.0, 124.0, 30.0) { return splat4(0.0) }
+    let ratio = sat(((q.x - 15.0) * 90.0 + q.y * 128.0) / (90.0 * 90.0 + 128.0 * 128.0))
+    let color = mix3(icon_rgb(0x234068), icon_rgb(0x060b19), ratio)
+    let pos = sub2(q, v2(73.0, 74.0))
+    let p = transform2(mat2(0.7038453, 0.7103533, -0.7103533, 0.7038453), pos)
+    if p.y <= -10.0 && p.y >= -95.0 && abs_f(p.x) <= 16.0 - (p.y + 10.0) * (31.0 / 85.0) {
+        let t = sat((p.y + 89.0) / 89.0)
+        let a = sat(t / 0.7)
+        let blue = mix3(icon_rgb(0x69bcff), icon_rgb(0x9be7ff), a)
+        color = mix3(color, mix3(blue, splat3(255.0), sat((t - 0.7) / 0.3)), a)
+    }
+    if rounded(p, -10.0, 5.0, 20.0, 60.0, 6.0) { color = icon_rgb(0x697b9a) }
+    if rounded(p, -6.0, 5.0, 12.0, 57.0, 4.0) { color = icon_rgb(0x1f304d) }
+    if rounded(p, -18.0, -8.0, 36.0, 21.0, 7.0) { color = icon_rgb(0x526482) }
+    if rounded(p, -20.0, -14.0, 40.0, 11.0, 4.0) { color = icon_rgb(0xff9950) }
+    if rounded(p, -19.0, -15.0, 38.0, 5.0, 2.5) { color = icon_rgb(0xfff4c4) }
+    if rounded(p, -4.0, 17.0, 8.0, 10.0, 3.0) { color = icon_rgb(0xff773f) }
+    let dots = [v3(-14.0, -40.0, 4.2), v3(11.0, -32.0, 3.0), v3(18.0, -61.0, 5.0),
+                v3(-5.0, -58.0, 2.5), v3(-23.0, -69.0, 3.2), v3(0.0, -23.0, 2.4)]
+    for d in dots {
+        let delta = sub2(p, xy3(d))
+        if dot2(delta, delta) <= d.z * d.z { color = splat3(255.0) }
+    }
+    join3f(color, 1.0)
+}
+fn byte_channel(v: f32) -> u8 { clamp(round_f(v), 0.0, 255.0).to_u8() }
+fn icon_frame(mut bytes: Vec<u8>, slot: u64, side: u64) {
+    let dir = 6 + 16 * slot
+    let base = bytes.len()
+    let mask = ((side + 31) / 32) * 4
+    let length = 40 + side * (side * 4 + mask)
+    for _i in 0..length { bytes.push(0) }
+    bytes[dir] = (side & 255).to_u8()
+    bytes[dir+1] = bytes[dir]
+    bytes.put_u32_le(dir+4, 0x00200001)
+    bytes.put_u32_le(dir+8, length.to_u32())
+    bytes.put_u32_le(dir+12, base.to_u32())
+    bytes.put_u32_le(base, 40)
+    bytes.put_u32_le(base+4, side.to_u32())
+    bytes.put_u32_le(base+8, (2 * side).to_u32())
+    bytes.put_u32_le(base+12, 0x00200001)
+    bytes.put_u32_le(base+20, (side * side * 4).to_u32())
+    let samples: u64 = if side <= 48 { 8 } else { 4 }
+    let unit: f32 = 128.0 / (side * samples).to_f32()
+    for y in 0..side {
+        for x in 0..side {
+            let sum = splat4(0.0)
+            for j in 0..samples {
+                for i in 0..samples {
+                    let sx = (x * samples + i).to_f32() + 0.5
+                    let sy = ((side - 1 - y) * samples + j).to_f32() + 0.5
+                    sum = add4(sum, icon_sample(v2(sx * unit, sy * unit)))
+                }
+            }
+            let pixel = base + 40 + 4 * (y * side + x)
+            if sum.w > 0.0 {
+                bytes[pixel] = byte_channel(sum.z / sum.w)
+                bytes[pixel+1] = byte_channel(sum.y / sum.w)
+                bytes[pixel+2] = byte_channel(sum.x / sum.w)
+                bytes[pixel+3] = byte_channel(255.0 * sum.w / (samples * samples).to_f32())
+            } else {
+                let index = base + 40 + 4 * side * side + y * mask + x / 8
+                bytes[index] = bytes[index] | (128u8 >> (x % 8).to_u8())
+            }
+        }
+    }
+}
+fn icon_bytes() -> Vec<u8> {
+    let sizes: [u64; 7] = [16, 24, 32, 48, 64, 128, 256]
+    let result: Vec<u8> = Vec.filled(6 + 16 * 7, 0)
+    result[2] = 1
+    result[4] = 7
+    for i in 0..7u64 { icon_frame(mut result, i, sizes[i]) }
+    result
+}

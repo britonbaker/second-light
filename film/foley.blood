@@ -1,0 +1,56 @@
+namespace projection
+
+// A listening copy of the first pass from each manual step bank. Use
+// the same oscillator, pan and room as the game. Each pass gets the
+// room's normal release at its own boundary so there is no splice tick.
+@inline priv fn wav16(mut bytes:Vec<u8>,n:u32) {
+    bytes.push((n&255).to_u8())
+    bytes.push(((n>>8)&255).to_u8())
+}
+priv fn wav32(mut bytes:Vec<u8>,n:u32) {
+    wav16(mut bytes,n)
+    wav16(mut bytes,n>>16)
+}
+@inline priv fn sample16(x:f32)->u32 {
+    let n=(x.abs()*32768.0+0.5).to_u32()
+    if x<0.0 {(65536-std.num.min(32768u32,n))&65535} else {std.num.min(32767u32,n)}
+}
+priv fn wavHeader(mut bytes:Vec<u8>,frames:u32) {
+    bytes.push_bytes(b"RIFF");wav32(mut bytes,36+4*frames)
+    bytes.push_bytes(b"WAVEfmt ");wav32(mut bytes,16)
+    wav16(mut bytes,1);wav16(mut bytes,2)
+    wav32(mut bytes,48000);wav32(mut bytes,192000)
+    wav16(mut bytes,4);wav16(mut bytes,16)
+    bytes.push_bytes(b"data");wav32(mut bytes,4*frames)
+}
+priv fn audition()->u8 needs {std.sys.Fs,std.sys.Stdio} fails {std.sys.IoError} {
+    let bytes:Vec<u8>=Vec.new()
+    wavHeader(mut bytes,2*FOOT_FRAMES.to_u32())
+    let stage:Vec<f32>=Vec.filled(2*FOOT_FRAMES,0.0)
+    let channels:Vec<f32>=Vec.filled(2*FOOT_FRAMES,0.0)
+    for back in [false,true] {
+        for i in 0..stage.len() {stage[i]=0.0}
+        footsteps(mut stage,0.0,back,0)
+        let result=finishRoom(mut stage,mut channels)
+        if result!=0 {return result}
+        for i in 0..FOOT_FRAMES {
+            wav16(mut bytes,sample16(channels[i]))
+            wav16(mut bytes,sample16(channels[FOOT_FRAMES+i]))
+        }
+    }
+    if bytes.len()!=44+8*FOOT_FRAMES {return 82}
+    std.sys.Fs.write_atomic("out/Wide - Footsteps.wav",bytes)?
+    std.sys.Stdio.write_out("Saved both crossings as stereo 48 kHz PCM\n")?
+    0
+}
+
+test "Foley audition is a signed, interleaved little-endian stereo WAV" {
+    let bytes:Vec<u8>=Vec.new()
+    wavHeader(mut bytes,2)
+    assert bytes.len()==44 && bytes[4]==44 && bytes[40]==8
+    assert bytes[22]==2 && bytes[24]==128 && bytes[25]==187
+    assert bytes[32]==4 && bytes[34]==16
+    for x in [0.0f32,-0.5,1.0,-1.0] {wav16(mut bytes,sample16(x))}
+    assert bytes[44]==0 && bytes[45]==0 && bytes[46]==0 && bytes[47]==192
+    assert bytes[48]==255 && bytes[49]==127 && bytes[50]==0 && bytes[51]==128
+}

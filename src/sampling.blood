@@ -1,0 +1,48 @@
+namespace shade
+
+// Reference sampler for CPU tests. Texels are linear RGBA, not encoded sRGB.
+// Frame textures tile for the surface atlas and clamp to edge for post processing.
+fn texel_index(i: i32, size: u32, tiled: bool) -> u64 {
+    let n = size.to_i32()
+    if tiled { return ((i % n + n) % n).to_u64() }
+    if i < 0 { return 0 }
+    if i >= n { return (n - 1).to_u64() }
+    i.to_u64()
+}
+priv fn fetch(m: Mip, x: i32, y: i32, tiled: bool, depth: bool, z: f32) -> V4 {
+    let i = texel_index(x, m.size.x, tiled)
+    let j = texel_index(y, m.size.y, tiled)
+    let v = m.pixels[j * m.size.x.to_u64() + i]
+    if depth { return splat4(step_at(z, v.x)) }
+    v
+}
+fn lerp4(a: V4, b: V4, k: f32) -> V4 {
+    add4(scale4(a, 1.0 - k), scale4(b, k))
+}
+priv fn bilinear(m: Mip, uv: V2, tiled: bool, depth: bool, z: f32) -> V4 {
+    let t = sub2f(mul2(uv, float_dims(m.size)), 0.5)
+    let x = floor_f(t.x).to_i32()
+    let y = floor_f(t.y).to_i32()
+    let w = fract2(t)
+    let a = fetch(m, x, y, tiled, depth, z)
+    let b = fetch(m, x + 1, y, tiled, depth, z)
+    let c = fetch(m, x, y + 1, tiled, depth, z)
+    let d = fetch(m, x + 1, y + 1, tiled, depth, z)
+    lerp4(lerp4(a, b, w.x), lerp4(c, d, w.x), w.y)
+}
+fn sample_lod(t: Texture, uv: V2, level: f32) -> V4 {
+    let last = t.levels.len() - 1
+    let z = clamp(level, 0.0, last.to_f32())
+    let i = floor_f(z).to_u64()
+    let a = bilinear(t.levels[i], uv, t.tiled, false, 0.0)
+    if i == last { return a }
+    let b = bilinear(t.levels[i + 1], uv, t.tiled, false, 0.0)
+    lerp4(a, b, fract_f(z))
+}
+fn compare_depth(t: Texture, uv: V2, z: f32) -> f32 {
+    bilinear(t.levels[0], uv, false, true, z).x
+}
+
+// Negative alpha is reserved for discarded fragments in the CPU harness.
+// The GPU backend emits an actual discard instruction at these return sites.
+fn killed() -> V4 { v4(0.0, 0.0, 0.0, -1.0) }

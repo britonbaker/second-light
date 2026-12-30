@@ -1,0 +1,9 @@
+Package {
+    name: "afterlight-projection"
+    src: "."
+    entry: "projection.sessionBytes"
+    deps: [Dep { name: "motion", source: .Blood }, Dep {name:"lz4",source:.Blood}]
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["projection_*","web_*","h_*"], common: Link {ld_flags:["--allow-undefined"]} }
+}

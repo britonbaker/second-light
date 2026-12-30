@@ -1,0 +1,166 @@
+namespace projection
+
+// One owner for the live session. Memory is allocated once by the host and
+// cleared on mount. Bulk decode and offline audio run in disposable instances,
+// so their temporary memory never grows the live frame's linear memory.
+@repr(C)
+pub struct Session {
+    player:[f32;32],pose:[f32;24],data:[f32;416],cache:[u32;176],
+    c:[f32;160],info:[u32;112],plan:[u32;128],view:[u8;32768],
+    seeds:[f32;124800],drops:[f32;67200],
+    mode:u32,revision:u32,draws:u32,frames:u32,skipped:u32,flakes:u32,buffered:u32,
+    ready:u32,playing:u32,shots:u32,raf:u32,compiled:u32,uploaded:u32,
+    variants:u32,warming:u32,warmed:u32,local:u32,media:u32,
+    generation:[u32;16],origin:f64,last:f64,cost:f64,x:f64,y:f64,started:[f64;16],
+    voice:u32,mask:u32,steps:u32,stepKind:u32,take:Take
+}
+
+@export("web_bytes")
+pub fn sessionBytes()->u32 {std.mem.size_of<Session>().to_u32()}
+
+// Publish the loader contract through the module export table.
+@export("web_device_v1")
+pub fn deviceProtocol()->u32 {1}
+
+// 0 loading, 1 running, 2 film, 3 first submission in flight.
+priv fn fallback(mut s:Session) needs {Host} {
+    if s.mode==2 {return}
+    if IN_STUDIO {cancelTake(s)}
+    s.mode=2
+    invoke(0,REALM,b"clearTimeout",[TIMEOUT])
+    stopFrames(mut s);closeAudio(mut s)
+    if Host.ok(SURFACE) {invoke(0,SURFACE,b"unconfigure",[])}
+    if Host.ok(DEVICE) {invoke(0,DEVICE,b"destroy",[])}
+    Host.drop(READY_DEVICE,CORE+1)
+    Host.drop(DEVICE,SWAP+1)
+    showFilm()
+}
+priv fn beginDevice(mut s:Session)->bool needs {Host} {
+    Host.copy(DEVICE,READY_DEVICE);Host.copy(READY_DEVICE,0)
+    Host.get(QUEUE,DEVICE,b"queue")
+    invoke(FORMAT,GPU,b"getPreferredCanvasFormat",[])
+    onEvent(DEVICE,b"uncapturederror",22,0)
+    Host.get(TEMP,DEVICE,b"lost");then(TEMP,22,0,2)
+    Host.text(TEMP,b"validation");invoke(0,DEVICE,b"pushErrorScope",[TEMP])
+    Host.text(TEMP,b"(pointer:coarse)");invoke(ITEM,REALM,b"matchMedia",[TEMP])
+    let touch=if truth(ITEM,b"matches") {1u32} else {0u32}
+    let width=Host.number(DISPLAY,b"clientWidth").to_f32()
+    s.c[6]=width;s.c[7]=Host.number(DISPLAY,b"clientHeight").to_f32()
+    s.c[93]=Host.number(REALM,b"devicePixelRatio").to_f32()
+    let cores=Host.number(NAV,b"hardwareConcurrency").to_u32()
+    let memory=Host.number(NAV,b"deviceMemory").to_u32()
+    if configure(mut s.c,touch,width,cores,memory,0)==0 {return false}
+    if IN_STUDIO && !planTake(mut s) {return false}
+    raster(mut s.c,mut s.data)
+    let _=field(mut s.seeds)
+    beginPrograms(s.c[36].to_u32())
+    if !IN_STUDIO {startAudio(mut s)}
+    true
+}
+priv fn advance(mut s:Session)->bool needs {Host} {
+    if !Host.ok(DEVICE) {return true}
+    // State 2 waits for one turn of the event loop before any upload.
+    if s.uploaded==2 {return true}
+    if Host.ok(SOURCE) && s.uploaded==0 {
+        let status=Host.fork(MODULE,30)
+        Host.copy(SOURCE,0);Host.drop(CHUNK,OFFSET+1)
+        if status!=1 {return false}
+        Host.readWords(MANIFEST,mut s.info);Host.copy(MANIFEST,0)
+        s.uploaded=1
+    }
+    if s.uploaded!=0 && s.compiled==8 {
+        s.variants=s.c[36].to_u32()
+        if !initSurface() || !rebuild(mut s) {return false}
+        invoke(PENDING,DEVICE,b"popErrorScope",[])
+        then(PENDING,8,0,2)
+    }
+    true
+}
+priv fn startup(mut s:Session,code:u32,tag:u32)->bool needs {Host} {
+    if code==0 {
+        Host.val(VALUE,18000.0);Host.callback(SUCCESS,2,0)
+        invoke(TIMEOUT,REALM,b"setTimeout",[SUCCESS,VALUE])
+        if !Host.ok(READY_DEVICE) || !truth(READY_DEVICE,b"queue") {return false}
+        then(SCENE_PENDING,5,0,2);Host.copy(SCENE_PENDING,0)
+        if !beginDevice(mut s) {return false}
+        // Let the browser dispatch async pipeline work before the CPU
+        // decodes the scene. A queued task is independent of display rate.
+        s.uploaded=2
+        Host.callback(SUCCESS,25,0);invoke(0,REALM,b"setTimeout",[SUCCESS,ZERO])
+        return true
+    } else if code==5 {
+        if !truth(ARG,b"ok") {return false}
+        invoke(PENDING,ARG,b"arrayBuffer",[]);then(PENDING,6,0,2)
+    } else if code==6 {
+        Host.get(TEMP,REALM,b"Uint8Array")
+        if !construct(SOURCE,TEMP,[ARG]) {return false}
+    } else if code==7 {
+        Host.copy(tag,ARG);s.compiled+=1
+    } else if code==8 {
+        if Host.ok(ARG) {return false}
+        if IN_STUDIO {
+            invoke(0,REALM,b"clearTimeout",[TIMEOUT])
+            s.mode=1
+            return beginTake(mut s)
+        }
+        s.mode=3
+        attachUi()
+        if !viewport(mut s,1) {return false}
+        invoke(PENDING,QUEUE,b"onSubmittedWorkDone",[])
+        then(PENDING,9,0,2)
+        return true
+    } else if code==9 {
+        invoke(0,REALM,b"clearTimeout",[TIMEOUT])
+        Host.get(DATA,DECK,b"dataset");setText(DATA,b"state",b"live")
+        setFlag(CANVAS,b"hidden",false);setFlag(POSTER,b"hidden",true)
+        s.mode=1
+        return viewport(mut s,9)
+    }
+    advance(mut s)
+}
+priv fn report() needs {Host} {
+    if Host.ok(ARG) {
+        Host.get(ITEM,REALM,b"console");invoke(0,ITEM,b"warn",[ARG])
+    }
+}
+// Messages originate from the bindings registered by Blood. Startup is
+// 0..9, UI 10..20 and 26..28, GPU and deferred work 21..25, scene
+// decode 30, audio 40..59, video 90..93 and ignored rejections 99.
+// The tag carries a request id, slot, or the failed operation on error.
+@export("web_signal")
+pub fn signal(mut s:Session,code:u32,tag:u32)->u32 needs {Host} {
+    if code==99 {return 0}
+    if code==30 {return decodeScene(mut s.info)}
+    if code==1 && (tag==30 || tag>=50) {report();return 0}
+    if code==1 && tag==40 {report();invoke(0,REALM,b"postMessage",[0]);return 0}
+    if s.mode==2 {
+        if code>=90 {movieEvent(code)}
+        return 0
+    }
+    if code==1 || code==2 || code==22 {
+        report();fallback(mut s)
+    } else if IN_STUDIO && code>=60 && code<=69 {
+        if !takeEvent(mut s,code,tag) {fallback(mut s)}
+    } else if code>=40 {
+        return soundEvent(mut s,code,tag)
+    } else if code==25 {
+        s.uploaded=0
+        if !advance(mut s) {fallback(mut s)}
+    } else if code==21 {
+        if s.buffered>0 {s.buffered-=1}
+        s.cost=timeMs()-s.started[(tag%16).to_u64()]
+        if s.mode==1 && s.c[84]!=0.0 && s.c[1]>0.0 && s.buffered<3 {
+            s.c[84]=0.0
+            if !drawLive(mut s) {fallback(mut s)}
+        }
+    } else if code==23 {
+        if s.warming!=0 && (s.variants&s.warming)==0 {
+            Host.copy(variant(s.warming)+tag,ARG);s.warmed+=1
+            if s.warmed==5 {s.variants|=s.warming;s.warming=0}
+        }
+    } else if code==24 {s.warming=0}
+    else if code<=9 {
+        if !startup(mut s,code,tag) {fallback(mut s)}
+    } else if s.mode==1 && !handleUi(mut s,code) {fallback(mut s)}
+    0
+}

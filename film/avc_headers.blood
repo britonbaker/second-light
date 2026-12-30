@@ -1,0 +1,67 @@
+namespace projection
+
+// Constrained Baseline, progressive, a single previous reference frame.
+// Film dimensions use whole macroblocks so SPS cropping stays disabled.
+fn rbspEnd(mut b:BitSink) {
+    bits(mut b,1,1)
+    finishBits(mut b)
+}
+fn nal(mut dst:Vec<u8>,header:u8,src:[u8]) {
+    let zeros=0u64
+    dst.push(header)
+    for x in src {
+        if zeros==2 && x<=3 {dst.push(3);zeros=0}
+        if x==0 {zeros+=1} else {zeros=0}
+        dst.push(x)
+    }
+}
+fn avcSps(fps:u32)->Vec<u8> {
+    let b=bitSink(64)
+    bits(mut b,8,66);bits(mut b,8,192);bits(mut b,8,41)
+    ue(mut b,0);ue(mut b,2);ue(mut b,2)
+    ue(mut b,1);bits(mut b,1,0)
+    ue(mut b,(MB_W-1).to_u32());ue(mut b,(MB_H-1).to_u32())
+    bits(mut b,3,6)
+    // VUI. Square pixels, BT.709 limited range, centered chroma.
+    bits(mut b,2,3);bits(mut b,8,1);bits(mut b,1,0)
+    bits(mut b,1,1);bits(mut b,3,5);bits(mut b,2,1)
+    bits(mut b,24,0x010101)
+    bits(mut b,1,1);ue(mut b,1);ue(mut b,1)
+    bits(mut b,1,1);bits(mut b,32,1);bits(mut b,32,2*fps);bits(mut b,1,1)
+    bits(mut b,3,0)
+    bits(mut b,2,3);ue(mut b,0);ue(mut b,0);ue(mut b,8);ue(mut b,8);ue(mut b,0);ue(mut b,1)
+    rbspEnd(mut b)
+    let dst:Vec<u8>=Vec.new()
+    nal(mut dst,0x67,b.bytes)
+    dst
+}
+fn avcPps(qp:u32)->Vec<u8> {
+    let b=bitSink(16)
+    ue(mut b,0);ue(mut b,0);bits(mut b,2,0)
+    ue(mut b,0);ue(mut b,0);ue(mut b,0);bits(mut b,3,0)
+    se(mut b,qp.to_i32()-26);se(mut b,0);se(mut b,0)
+    bits(mut b,3,4)
+    rbspEnd(mut b)
+    let dst:Vec<u8>=Vec.new()
+    nal(mut dst,0x68,b.bytes)
+    dst
+}
+fn filmConfig(qp:u32,fps:u32)->Vec<u8> {
+    let sps=avcSps(fps);let pps=avcPps(qp)
+    let cfg:Vec<u8>=Vec.new()
+    for x in [1u8,sps[1],sps[2],sps[3],255,225] {cfg.push(x)}
+    cfg.push_u16_be(sps.len().to_u16());cfg.append_copy(sps)
+    cfg.push(1);cfg.push_u16_be(pps.len().to_u16());cfg.append_copy(pps)
+    cfg
+}
+fn sliceHeader(mut b:BitSink,y0:u64,index:u64,adj:i32) {
+    let key=index%60==0
+    ue(mut b,(y0*MB_W).to_u32());ue(mut b,if key {2u32} else {0u32})
+    ue(mut b,0);bits(mut b,6,(index%60).to_u32())
+    if key {
+        ue(mut b,((index/60)%2).to_u32())
+        bits(mut b,2,0)
+    } else {bits(mut b,3,0)}
+    se(mut b,adj)
+    ue(mut b,1)
+}

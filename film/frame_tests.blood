@@ -1,0 +1,27 @@
+namespace projection
+
+test "Independent strips span each macroblock row once with exact NV12 storage" {
+    let strips=makeStrips(12)
+    let y=0u64
+    let size=0u64
+    for s in strips {
+        assert s.first==y && s.rows>0
+        y+=s.rows;size+=s.reference.len()
+    }
+    assert MB_W<=80 && MB_W*16==FRAME_W
+    assert y*16==FRAME_H && size==PIXELS*3/2
+}
+
+test "24 fps study and full shot have exact video and audio clocks" {
+    let a=track(AAC);let v=track(AVC)
+    v.frames=STUDY_FRAMES
+    assert movieTicks(v)==600000 && cadence(v)==24
+    a.frames=STORY_FRAMES;v.frames=STORY_FRAMES
+    assert movieTicks(v)==1800000 && samplesPerFrame(a)==2000
+    assert a.frames*samplesPerFrame(a)==960000
+    v.frames=CITY_FRAMES;a.frames=CITY_FRAMES
+    assert movieTicks(v)==720000 && samplesPerFrame(a)==2000
+    assert a.frames*samplesPerFrame(a)==384000
+    v.frames=MAX_FRAMES
+    assert movieTicks(v)==1170000 && samplesPerFrame(v)==1600
+}

@@ -1,0 +1,209 @@
+namespace projection
+
+// Positions are in the miniature's world. The light never drags a particle.
+// Spatial seeds are deterministic, so all passes can seek to the same time.
+@inline @overflow(wrap)
+fn dice(key:u32)->f32 {
+    let v:u32=(key ^ (key >> 16))*2246822519u32
+    v=(v ^ (v >> 13))*3266489917u32
+    ((v ^ (v >> 16)) >> 8).to_f32()/16777216.0
+}
+
+@inline fn containsRoof(x:f32,z:f32,i:u64,g:[f32])->bool {
+    let k:u64=4*i
+    (x-g[64+k]).abs()<g[84+k] && (z-g[66+k]).abs()<g[86+k]
+}
+
+@inline priv fn insideSpot(p:[f32;3],axis:[f32;3],edge:f32)->bool {
+    let t=dot(p,axis)
+    t>0.0 && t*t>dot(p,p)*edge*edge
+}
+@inline fn beamEnergy(x:f32,y:f32,z:f32,g:[f32])->f32 {
+    // Reject flakes outside all three cones before testing roofs and
+    // writing vertices. The fragment handles the exact feather and shadows.
+    if g[51]<0.0 {
+        if insideSpot([x-g[52],y-g[53],z-g[54]],[g[56],g[57],g[58]],g[59]-0.006) {return g[55]}
+        if insideSpot([x+3.62878,y-2.94145,z+2.1332],[0.269293,-0.871112,-0.410665],0.919) {return g[55]}
+        if insideSpot([x+0.504945,y-1.92669,z-3.96827],[0.663689,-0.603602,-0.441794],0.919) {return g[55]}
+        return 0.0
+    }
+    let dx=x-g[52];let dy=y-g[53];let dz=z-g[54]
+    let a=dx*g[56]+dy*g[57]+dz*g[58]
+    if a<=0.30 || a>=7.4 {return 0.0}
+    let q=dx*dx+dy*dy+dz*dz
+    if a*a<q*g[59]*g[59] {return 0.0}
+    let inner=ramp(g[59],g[59]+0.013,a/q.sqrt())
+    inner*ramp(0.30,1.18,a)*(1.0-ramp(5.75,7.40,a))*g[55]
+}
+
+// Two vec4s per instance. A positive radius is in world units. The last
+// component distinguishes flakes, rain, splash rings and low, lifted powder.
+@inline fn particle(mut dst:[f32],k:u64,x:f32,y:f32,z:f32,r:f32,roll:f32,light:f32,shape:f32,kind:f32)->u64 {
+    if light<=0.001 || k+8>dst.len() {return k}
+    dst[k]=x;dst[k+1]=y;dst[k+2]=z;dst[k+3]=r
+    dst[k+4]=roll;dst[k+5]=light;dst[k+6]=shape;dst[k+7]=kind
+    k+8
+}
+
+// Generate the repeating field once per session. Each seed occupies one
+// cache line. Four common floats plus up to three four-float fall records.
+// This table contains no camera, light, time or quality-dependent state.
+@export("projection_field")
+pub fn fieldApi(mut records:[f32])->u32 {
+    field(mut records)
+}
+priv fn field(mut records:[f32])->u32 {
+    let n:u32=16*7800
+    if records.len()<n.to_u64() {return n}
+    for i in 0..7800u32 {
+        let seed=i*37+724
+        let k=i.to_u64()*16
+        let layer=dice(seed+2)
+        let cycles=if layer<0.29 {1u32} else if layer<0.88 {2u32} else {3u32}
+        records[k]=dice(seed+1)
+        records[k+1]=cycles.to_f32()
+        records[k+2]=dice(seed+3)
+        records[k+3]=2.16+0.82*dice(seed+4)
+        for j in 0..cycles {
+            let id=seed+j*301037
+            let h=k+4+4*j.to_u64()
+            records[h]=6.6*dice(id+5)-3.0
+            records[h+1]=6.5*dice(id+6)-2.8
+            records[h+2]=0.37+0.84*dice(id+7)
+            records[h+3]=1.7+2.1*dice(id+8)
+        }
+    }
+    n
+}
+
+// Reject flakes before computing local oscillation. Include the known
+// common gust in the center. Remaining displacement is bounded by
+// hypot(0.074+0.054,0.057+0.37*0.074)*sail < 0.154*sail.
+// The signed distance to the cone wall is perpendicular*cos - axial*sin.
+// A sphere farther than its radius from that wall cannot be illuminated.
+// Rain can splash at a different point, so it bypasses this test.
+@inline priv fn beyondCone(x:f32,y:f32,z:f32,r:f32,sine:f32,g:[f32])->bool {
+    let dx=x-g[52];let dy=y-g[53];let dz=z-g[54]
+    let a=dx*g[56]+dy*g[57]+dz*g[58]
+    if a+r<0.30 || a-r>7.4 {return true}
+    let reach=a*sine+r
+    (dx*dx+dy*dy+dz*dz-a*a)*g[59]*g[59]>reach*reach
+}
+
+// Every surviving drop uses the original seed, order and arithmetic.
+fn rangeWeather(mut dst:[f32], g:[f32], lo:u32, hi:u32, records:[f32]) -> u64 {
+    let rain=g[63]>1.5
+    let time:f32=g[61]/motion.TAU
+    let wave:f32=(g[61]*2.0-0.3).sin()
+    let gust:f32=0.08*wave+0.04*(g[61]*3.0).sin()
+    let k:u64=0
+    let sine=(1.0-g[59]*g[59]).sqrt()
+    for i in lo..hi {
+        let seed:u32=i*37+724
+        let index=i.to_u64()*16
+        let scale=records[index]
+        let lane=records[index+2]
+        let cycles=if rain {8.0+(dice(seed+2)*6.0).floor()} else {records[index+1]}
+        let top=records[index+3]
+        let at=lane+time*cycles
+        let f=at-at.floor()
+        let phaseIndex=at.floor().to_u32()%cycles.to_u32()
+        let id=seed+phaseIndex*301037
+        let entry=index+4+phaseIndex.to_u64()*4
+        let ax=if rain {6.6*dice(id+5)-3.0} else {records[entry]}
+        let az=if rain {6.5*dice(id+6)-2.8} else {records[entry+1]}
+        let y=top*(1.0-f)-(if rain {0.33} else {0.0})
+        let sail=if rain {0.0} else {records[entry+2]}
+        let dx:f32=if rain {0.195} else {0.34*sail}
+        let dz:f32=if rain {0.055} else {0.119*sail}
+        if g[51]>=0.0 && !rain && beyondCone(ax-y*dx+sail*gust,y,az-y*dz-0.37*sail*gust,0.155*sail,sine,g) {continue}
+        let spin=if rain {0.0} else {records[entry+3]}
+        // Two scales of common wind plus a local tumbling oscillation.
+        let twist:f32=6.2831853*(lane+f*spin)
+        let breeze:f32=if rain {0.0} else {0.074*(g[61]*2.0+az*1.3+ax*0.72).sin()+gust}
+        let x:f32=ax-y*dx+if rain {0.0} else {sail*(breeze+0.054*twist.sin())}
+        let z:f32=az-y*dz+if rain {0.0} else {sail*(0.057*(twist*0.73).cos()-0.37*breeze)}
+        let energy=beamEnergy(x,y,z,g)
+        if energy<0.001 && !rain {continue}
+        // Evaluate any earlier crossing at roof height. A fall that hits a
+        // roof terminates there instead of reappearing under the eaves.
+        let height:f32=0.0
+        let tx=ax;let tz=az
+        for b in 0..5u64 {
+            let h=g[65+4*b]*2.0
+            if y>h+0.05 || (ax-g[64+4*b]).abs()>1.58 || (az-g[66+4*b]).abs()>1.1 {continue}
+            let hitX:f32=ax-h*dx
+            let hitZ:f32=az-h*dz
+            if !rain {
+                // Rewind the gust and the local eddy to the instant this
+                // particular flake passed the top plane of this building.
+                let u:f32=1.0-h/top
+                let phase:f32=g[61]+(u-f)*motion.TAU/cycles
+                let wind:f32=0.08*(phase*2.0-0.3).sin()+0.04*(phase*3.0).sin()
+                let push:f32=0.074*(phase*2.0+az*1.3+ax*0.72).sin()+wind
+                let turn:f32=motion.TAU*(lane+u*spin)
+                hitX+=sail*(push+0.054*turn.sin())
+                hitZ+=sail*(0.057*(turn*0.73).cos()-0.37*push)
+            }
+            if containsRoof(hitX,hitZ,b,g) {height=h;tx=hitX;tz=hitZ;break}
+        }
+        let above:f32=y-height
+        if above>0.0 && y<1.135 {
+            let inside=for b in 0..5u64 {
+                if y<g[65+4*b]*2.0 && containsRoof(x,z,b,g) {break true}
+            } else {false}
+            if inside {continue}
+        }
+        if rain {
+            let lifetime:f32=0.115
+            let dropV:f32=cycles*top/9.0
+            // Reserve the end of the fall for a spreading impact ring on
+            // the table as well as on roofs.
+            let age:f32= -above/dropV
+            if age>=0.0 {
+                if age<lifetime {
+                    let u=age/lifetime
+                    let strength=beamEnergy(tx,height+0.008,tz,g)*(1.0-u)*(0.24+scale*0.46)
+                    k=particle(mut dst,k,tx,height+0.006,tz,0.005+0.041*u,0.0,strength,u,2.0)
+                }
+            } else if energy>0.0 {
+                let len=std.num.min(above*0.87,0.023+0.049*scale)
+                k=particle(mut dst,k,x,y,z,0.0034+0.0023*scale,0.0,energy*(0.20+0.73*scale),len,1.0)
+            }
+        } else if above>0.008 {
+            let big:f32=scale*scale*scale
+            let r:f32=0.0047+0.0068*scale+0.0125*big*big
+            let wobble:f32=(twist*1.73+lane*4.2).sin()
+            let glint:f32=0.38+0.54*wobble*wobble
+            let bright:f32=energy*(0.23+big*0.91+0.32*scale)*glint*ramp(0.006,0.054,above)*ramp(0.0,0.068,f)
+            k=particle(mut dst,k,x,y,z,r,twist*1.13,bright,0.42+0.55*wobble.abs(),0.0)
+        }
+    }
+    k
+}
+fn powderWeather(mut dst:[f32],g:[f32],start:u64) -> u64 {
+    let k=start
+    let time:f32=g[61]/motion.TAU
+    let wave:f32=(g[61]*2.0-0.3).sin()
+    // Loose powder lifts from the upwind parapets and curls across the top.
+    for i in 0..430u32 {
+        let id:u32=381011+i*11
+        let b:u64=(i%5).to_u64()*4
+        let age:f32=dice(id+1)+time*5.0
+        let u=age-age.floor()
+        let y:f32=g[65+b]*2.0+0.035+0.13*(u*3.14159).sin()*(0.36+0.59*dice(id+2))
+        let z:f32=g[66+b]+(dice(id+3)*2.0-1.0)*g[86+b]+0.095*u
+        let x:f32=g[64+b]+g[84+b]-0.17+u*(0.22+0.40*dice(id+4))
+        let a:f32=beamEnergy(x,y,z,g)*u*(1.0-u)*(0.35+0.28*wave)
+        k=particle(mut dst,k,x,y,z,0.013+0.027*dice(id+5),-0.2,a,0.48,3.0)
+    }
+    k
+}
+fn weather(mut dst:[f32], g:[f32],seeds:u32,records:[f32]) -> u32 {
+    if g.len()<416 || g[60]!=2.0 || g[55]<=0.0 || g[63]<0.5 || dst.len()<8 {return 0}
+    let rain=g[63]>1.5
+    let total:u64=if rain {7200} else {std.num.min(seeds,7800u32).to_u64()}
+    let k=rangeWeather(mut dst,g,0,total.to_u32(),records)
+    if !rain {k=powderWeather(mut dst,g,k)}
+    (k/8).to_u32()
+}

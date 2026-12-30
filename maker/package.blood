@@ -1,0 +1,8 @@
+Package {
+    name: "second-light-build"
+    src: "."
+    entry: "maker.main"
+    deps: []
+    caps: [.Fs, .Stdio, .Process, .Env]
+    test_caps: []
+}

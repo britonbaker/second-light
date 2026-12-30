@@ -1,0 +1,114 @@
+namespace bake
+
+// A secondary strip of low walk-ups, seen in silhouette beyond the large
+// test blocks. Each site has a real footprint. It exists only in the city
+// pass, so there is no extra obstruction in the calibration or tile views.
+fn neighbourSite(j:u64)->[f64;5] {
+    let site=[[-2.991f64,-0.363,0.542,0.494,0.67],
+        [-3.579,-0.368,0.574,0.576,0.652],
+        [-3.072,-2.826,0.648,0.633,0.670],
+        [-3.768,-2.832,0.691,0.526,0.679],
+        [-2.437,-3.979,0.712,0.457,0.551],
+        [-0.575,-2.782,0.546,0.525,0.613],
+        [0.214,-2.984,0.758,0.644,0.857]]
+    site[j]
+}
+fn walkup(mut m:Mesh,j:u64) {
+    let site=neighbourSite(j)
+    let x=site[0];let z=site[1];let w=site[2];let h=site[3];let d=site[4]
+    let i=if j%2==0 {4u64} else {2u64}
+    let skin=if i==4 {masonry(0x77463b)} else {masonry(0x653929)}
+    box(mut m,[x,h*0.5,z],[w,h,d],skin)
+    let colors=[0x29454bu32,0x843525,0x2c4435,0x402924,0x7b4338,0x244743,0x634235]
+    let paint=painted(colors[j])
+    for side in 0..4u64 {
+        let f=wallPlane(site,i,side)
+        if side==0 || (side==1 && j!=1 && j!=3) || (side==3 && j==5) {
+            floorWindows(mut m,f);lobby(mut m,f)
+        } else {
+            // Party walls stay solid except for a stack of bathroom windows.
+            for level in 0..3u64 {
+                let y=0.15+(h-0.186)*(level.to_f64()+0.5)/3.0
+                let u=f.span*0.66
+                strip(mut m,f,u,y,0.004,0.059,0.071,glazing(i,305+j.to_u32()*37+level.to_u32(),false))
+                section(mut m,f,u,y-0.035,0.006,0.075,0.006,0.013,stone(0x9e8771))
+            }
+        }
+        section(mut m,f,f.span*0.5,h+0.016,0.001,f.span+0.015,0.034,0.018,skin)
+        section(mut m,f,f.span*0.5,h+0.035,0.001,f.span+0.021,0.008,0.025,powder())
+    }
+    let f=wallPlane(site,i,0)
+    section(mut m,f,0.5*w,0.14,0.053,w-0.017,0.025,0.063,paint)
+    section(mut m,f,0.5*w,0.156,0.053,w-0.011,0.009,0.065,powder())
+    section(mut m,f,0.5*w,0.128,0.084,w-0.028,0.004,0.004,glow(0xffbe72,1.71))
+    box(mut m,[x,h+0.011,z],[w-0.014,0.019,d-0.014],powder())
+    let chimney=x-0.34*w*positive(j%2==0)
+    box(mut m,[chimney,h+0.051,z-0.116],[0.106,0.112,0.072],skin)
+    box(mut m,[chimney,h+0.114,z-0.116],[0.121,0.012,0.086],stone(0x9a9187))
+    for a in 0..2u64 {
+        drum(mut m,[chimney+positive(a==0)*0.027,h+0.138,z-0.116],0.017,0.014,0.058,11,0,metal(0x592f23))
+    }
+    if j%3==1 {
+        stairhead(mut m,x+0.052,h,z-0.037,0.195,0.181)
+    } else {
+        skylight(mut m,x+0.024,h,z+0.104,w*0.455)
+        drum(mut m,[x+0.117,h+0.048,z-0.183],0.036,0.041,0.058,12,0,metal(0x484a4d))
+    }
+}
+
+// The two small, formerly unarticulated blocks become a newsstand and
+// a corner cafe. No changes to the grey calibration geometry are needed.
+fn kiosk(mut m:Mesh,small:bool) {
+    let site:[f64;5]=if small {[-0.028,0.151,0.204,0.204,0.204]} else {[0.966,0.92,0.517,0.27,0.515]}
+    let w=site[2];let h=site[3];let d=site[4]
+    let x=site[0];let z=site[1]
+    let skin=if small {metal(0x294f44)} else {masonry(0x692f26)}
+    let light=if small {glow(0xffdb84,1.63)} else {glow(0xe35327,1.28)}
+    let brass=metal(0xb18c58)
+    for side in 0..4u64 {
+        let f=wallPlane(site,4,side)
+        let width=f.span
+        let n=if small {2u64} else {4u64}
+        let pitch=width/n.to_f64()
+        section(mut m,f,width/2.0,0.029,0.005,width,0.059,0.015,skin)
+        section(mut m,f,width/2.0,(h+0.131)*0.5,0.006,width,h-0.13,0.015,skin)
+        section(mut m,f,width/2.0,0.151,0.011,width+0.014,0.033,0.024,skin)
+        section(mut m,f,width/2.0,0.132,0.015,width+0.037,0.005,0.024,brass)
+        section(mut m,f,width/2.0,0.165,0.019,width+0.047,0.005,0.018,light)
+        section(mut m,f,width/2.0,0.056,0.012,width+0.008,0.006,0.026,brass)
+        for j in 0..n {
+            let u=pitch*(j.to_f64()+0.5)
+            strip(mut m,f,u,0.094,0.003,pitch-0.004,0.073,glazing(4,111+j.to_u32()*53+79*side.to_u32(),true))
+            section(mut m,f,u+pitch*0.5-0.004,0.094,0.007,0.009,0.082,0.019,skin)
+        }
+        section(mut m,f,0.006,0.102,0.007,0.012,0.204,0.019,skin)
+        if side==0 || side==1 {
+            for j in 0..6u64 {
+                let u=width*(0.241+0.097*j.to_f64())
+                let h2=0.009+0.006*hash(j.to_u32()+64)
+                strip(mut m,f,u,0.150,0.024,0.010,h2,light)
+            }
+        }
+        if !small {
+            section(mut m,f,width*0.5,0.216,0.014,width-0.01,0.046,0.013,finish(0x273638,7.0))
+            section(mut m,f,width*0.5,0.179,0.013,width,0.015,0.012,stone(0x944632))
+        }
+    }
+    box(mut m,[x,h,z],[w+0.048,0.026,d+0.048],skin)
+    box(mut m,[x,h+0.015,z],[w+0.046,0.012,d+0.042],powder())
+    if small {
+        drum(mut m,[x,h+0.043,z],0.078,0.112,0.052,4,0,metal(0x294032))
+        drum(mut m,[x,h+0.072,z],0.087,0.087,0.012,4,0,powder())
+        for k in 0..3u64 {
+            box(mut m,[x+positive(k==0)*0.094,0.042+0.012*k.to_f64(),z+0.116],[0.038,0.012,0.044],stone(0xbdb7a3))
+        }
+    } else {
+        airUnit(mut m,x-0.079,h+0.012,z-0.074,0.156,0.112)
+        skylight(mut m,x+0.023,h+0.012,z+0.108,0.246)
+    }
+}
+fn neighbouringShops(mut m:Mesh) {
+    for j in 0..7u64 {walkup(mut m,j)}
+    kiosk(mut m,true)
+    kiosk(mut m,false)
+}

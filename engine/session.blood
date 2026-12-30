@@ -1,0 +1,192 @@
+namespace projection
+
+// Browser -> Blood events. 0 clock, 1 initialize, 2/3/4/5 pointer
+// down/move/up/cancel, 6 accessible control activation, 7 keyboard,
+// 8 visibility, 9 viewport, 10 mouse aim, 11 mouse exit. Process capture, focus and audio unlock in the
+// same browser gesture. Pointer ids travel as two 16-bit halves, including
+// large touch identifiers that cannot be represented by a single f32.
+priv fn activate(id:u32,mut c:[f32])->u32 {
+    if id==5 {c[3]=1.0-c[3];c[18]=if c[3]!=0.0 {32.0} else {64.0}}
+    if id==8 {c[3]=0.0;c[18]=64.0}
+    if id==6 {c[18]=8.0}
+    if id==13 {c[80]=1.0-c[80]}
+    if id==9 || id==10 || id==11 {c[3]=0.0;c[18]=64.0}
+    if id==15 {c[3]=0.0;c[18]=16.0}
+    if id==7 {c[18]=16.0}
+    if id==2 || id==7 {return 32}
+    if id==3 {return 82}
+    if id==4 {return 77}
+    if id==9 {return 52}
+    if id==10 {return 54}
+    if id==11 {return 70}
+    if id==12 {return 65}
+    if id==15 {return 67}
+    0
+}
+priv fn keyboard(raw:u32,mut c:[f32])->u32 {
+    if raw==27 && c[3]!=0.0 {return activate(8,mut c)}
+    if raw==13 || raw==76 {return 9}
+    if raw==80 {return activate(13,mut c)}
+    if raw==72 && c[3]==0.0 {c[95]=1.0-c[95];return 0}
+    if raw==67 {return activate(15,mut c)}
+    if raw==32 || raw==82 || raw==27 || raw==52 || raw==54 || raw==65 || raw==70 || raw==77 {return raw}
+    0
+}
+
+priv fn press(mut s:[f32],mut pose:[f32],mut data:[f32],mut c:[f32],code:u32) {
+    let k=if code==32 && c[0]==0.0 {82u32} else {code}
+    if k==82 || k==27 || k==52 || k==54 || k==67 {
+        c[3]=0.0;c[0]=1.0;c[8]=0.0;c[31]=0.0;c[94]=0.0
+        c[81]=0.0;c[82]=0.0;c[83]=0.0
+    }
+    if k==9 || k==70 {c[0]=1.0}
+    c[18]=(c[18].to_u32()|1).to_f32()
+    // A click on Retry sound requests another unlock without muting it.
+    if k==77 && c[87]!=0.0 && s[10]==0.0 {return}
+    let _=step(mut s,mut pose,mut data,7,k.to_f32(),0.0,0.0,c[35])
+}
+priv fn finger(mut s:[f32],mut pose:[f32],mut data:[f32],mut c:[f32],event:u32,x:f32,y:f32,id:u32,flags:u32) {
+    let lo=(id&65535).to_f32();let hi=(id>>16).to_f32()
+    let side=c[25]
+    let localX=x-c[23];let localY=(y-c[24])*side/c[30]
+    if event==2 {
+        if c[8]!=0.0 || flags&4==0 {return}
+        let control=hit(c,x,y)
+        if control==0 {return}
+        c[8]=1.0;c[9]=control.to_f32();c[10]=x;c[11]=y
+        c[12]=if flags&2!=0 {9.0} else {4.0}
+        c[13]=lo;c[14]=hi;c[18]=2.0
+        if control!=1 {return}
+        if s[4]!=0.0 {press(mut s,mut pose,mut data,mut c,32)}
+        let orbit=flags&1!=0
+        if !orbit && s[9]==0.0 {
+            let _=step(mut s,mut pose,mut data,10,0.0,0.0,0.0,c[35])
+            s[3]=0.0
+        }
+        if flags&2!=0 || orbit {c[31]=0.0;c[94]=0.0}
+        else {c[31]=1.0}
+        c[0]=1.0;c[18]=19.0
+        let p=readPlayer(s)
+        pointer(mut p,mut pose,data,if orbit {2} else {1},localX,localY,side)
+        writePlayer(mut s,p)
+        return
+    }
+    if c[8]==0.0 || c[13]!=lo || c[14]!=hi {return}
+    if event==4 || event==5 {c[8]=0.0;c[18]=4.0}
+    if event==5 {
+        let _=step(mut s,mut pose,mut data,8,0.0,0.0,0.0,c[35])
+        return
+    }
+    let dx=x-c[10];let dy=y-c[11]
+    let d2=dx*dx+dy*dy
+    if c[9]!=1.0 {
+        if d2>225.0 {c[9]=0.0}
+        if event==4 && c[9]>0.0 && hit(c,x,y)==c[9].to_u32() {
+            let key=activate(c[9].to_u32(),mut c)
+            c[18]=(c[18].to_u32()|4).to_f32()
+            if key!=0 {press(mut s,mut pose,mut data,mut c,key)}
+        }
+        return
+    }
+    if event==3 && s[17]!=0.0 && d2<c[12]*c[12] {return}
+    let p=readPlayer(s)
+    p.cue=0
+    if event==3 || (event==4 && p.tap && d2>=c[12]*c[12]) {
+        pointer(mut p,mut pose,data,0,localX,localY,side)
+    }
+    if event==4 {pointer(mut p,mut pose,data,3,localX,localY,side)}
+    sampleView(mut p,mut pose,mut data,0.0,c[35])
+    writePlayer(mut s,p)
+}
+
+// c[16] run, c[17] submit this frame, c[18] synchronous host operations,
+// c[19] dirty UI, c[32..48] quality, c[56..59] safe area, c[64..78] mixer.
+@export("projection_event")
+pub fn dispatchApi(mut s:[f32],mut pose:[f32],mut data:[f32],mut c:[f32],event:u32,a:f32,b:f32,id:u32,flags:u32,dt:f32,elapsed:f32,active:f32,pending:u32,cost:f32)->u32 {
+    dispatch(mut s,mut pose,mut data,mut c,event,a,b,id,flags,dt,elapsed,active,pending,cost)
+}
+priv fn dispatch(mut s:[f32],mut pose:[f32],mut data:[f32],mut c:[f32],event:u32,a:f32,b:f32,id:u32,flags:u32,dt:f32,elapsed:f32,active:f32,pending:u32,cost:f32)->u32 {
+    if c.len()<160 || s.len()<32 || pose.len()<24 || data.len()<416 || c[35]<1.0 {return 0}
+    let paused=s[4];let lamp=s[3];let world=s[19];let pressAge=s[20]
+    c[17]=0.0;c[18]=0.0;c[19]=0.0;s[16]=0.0
+    if event==1 || event==9 {
+        c[4]=(flags&1).to_f32();c[5]=((flags>>1)&1).to_f32()
+        c[6]=a;c[7]=b;raster(mut c,mut data)
+        c[1]=if flags&4!=0 {0.0} else {1.0}
+        c[8]=0.0
+        if event==1 {
+            c[68]=1.0;c[0]=1.0
+            let _=step(mut s,mut pose,mut data,1,FEATURE.to_f32(),0.0,0.0,c[35])
+            let _=step(mut s,mut pose,mut data,6,0.0,0.0,0.0,c[35])
+            c[17]=1.0
+        } else {
+            let _=step(mut s,mut pose,mut data,8,0.0,0.0,0.0,c[35])
+        }
+    } else if event==10 {
+        // Pointer motion must never unlock audio or fire the selector.
+        // Resolve only the last pointer sample on each animation frame.
+        if c[8]==0.0 && c[3]==0.0 && s[4]==0.0 && hit(c,a,b)==1 {
+            if s[9]==0.0 {
+                let p=readPlayer(s)
+                takeAim(mut p,mut pose);p.off=false
+                writePlayer(mut s,p)
+            }
+            c[31]=1.0;c[89]=2.0*a/c[25]-1.0;c[90]=1.0-2.0*b/c[30];c[94]=1.0
+        }
+    } else if event==11 {
+        if c[31]!=0.0 && c[8]==0.0 && c[3]==0.0 && s[4]==0.0 {
+            c[31]=0.0;c[94]=0.0
+            let p=readPlayer(s)
+            replay(mut p,p.layer)
+            sampleView(mut p,mut pose,mut data,0.0,c[35])
+            writePlayer(mut s,p)
+        }
+    } else if event>=2 && event<=5 {
+        finger(mut s,mut pose,mut data,mut c,event,a,b,id,flags)
+    } else if event==6 || event==7 {
+        let code=if event==6 {activate(id,mut c)} else {keyboard(id,mut c)}
+        if code!=0 {press(mut s,mut pose,mut data,mut c,code)}
+    } else if event==8 {
+        c[1]=a;c[8]=0.0;c[44]=0.36
+        let _=step(mut s,mut pose,mut data,8,0.0,0.0,0.0,c[35])
+    }
+    c[16]=if s[4]==0.0 && c[0]>0.0 && c[1]>0.0 {1.0} else {0.0}
+    if event==0 && c[16]>0.0 {
+        if c[94]!=0.0 {
+            c[94]=0.0
+            if c[31]!=0.0 && s[9]!=0.0 && s[7]==0.0 {
+                if s[1]==FEATURE.to_f32() {s[30]=0.0}
+                let _=pick(mut s[25..28],data,c[89],c[90])
+            }
+        }
+        if feedback(mut c,dt,cost,pending)==2 {raster(mut c,mut data)}
+        let delta=std.num.clamp(dt,0.0,0.10)
+        if elapsed>=0.0 && active>=0.0 && s[9]==0.0 {
+            let now=within(elapsed,filmSeconds(s[1].to_u32()))
+            let _=step(mut s,mut pose,mut data,9,now,0.0,delta,c[35])
+        } else {
+            let _=step(mut s,mut pose,mut data,0,0.0,0.0,delta,c[35])
+        }
+        if c[48]>0.0 {c[17]=1.0}
+        if dt>0.0 && dt<0.250 {
+            c[81]+=dt;c[82]+=c[17]
+            if c[81]>=0.85 {
+                c[83]=std.num.min(999.0,(c[82]/c[81]).round())
+                c[81]=0.0;c[82]=0.0
+            }
+        }
+    }
+    // Panel-only changes never require a new WebGPU frame. Keep only
+    // the latest still if paused input arrives while the queue is full.
+    if event!=0 && c[16]==0.0 && c[1]>0.0 {
+        if paused!=s[4] || lamp!=s[3] || world!=s[19] || pressAge!=s[20] || event==9 {c[17]=1.0}
+    }
+    if c[16]!=0.0 || c[1]==0.0 {c[84]=0.0}
+    if c[17]!=0.0 {
+        c[84]=if pending>=3 {1.0} else {0.0}
+        if pending>=3 {c[17]=0.0}
+    }
+    scorePlan(s,mut c,active)
+    invalidate(mut c,s,event==1 || event==9)
+    1
+}

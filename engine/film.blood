@@ -1,0 +1,80 @@
+namespace projection
+
+// The same Blood implementation covers preflight and a lost GPU device.
+// A muted inline film autoplays only after the interactive path fails.
+// Browser controls still allow unmuting, scrubbing and fullscreen.
+priv fn showFilm() needs {Host} {
+    Host.get(DATA,DECK,b"dataset")
+    setText(DATA,b"state",b"film")
+    setFlag(CANVAS,b"hidden",true)
+    setFlag(POSTER,b"hidden",false)
+    setFlag(STAGE,b"inert",false)
+    Host.text(VALUE,b"style")
+    invoke(0,DECK,b"removeAttribute",[VALUE])
+    invoke(0,STAGE,b"removeAttribute",[VALUE])
+    Host.set(PANEL,b"innerHTML",INITIAL)
+    byId(ITEM,b"entry")
+    setText(ITEM,b"textContent",b"Play film")
+    setFlag(ITEM,b"disabled",false)
+    onEvent(ITEM,b"click",90,0)
+    byId(ITEM,b"hint")
+    setText(ITEM,b"textContent",b"Recorded preview. Live aiming requires WebGPU.")
+    byId(ITEM,b"status");setText(ITEM,b"textContent",b"Film")
+    Host.get(TEMP,POSTER,b"src");Host.set(MOVIE,b"poster",TEMP)
+    onEvent(MOVIE,b"error",91,0)
+    onEvent(MOVIE,b"stalled",93,0)
+    onEvent(DOC,b"visibilitychange",92,0)
+    onEvent(MOVIE,b"playing",94,0)
+    onEvent(REALM,b"resize",96,0)
+    setFlag(MOVIE,b"muted",true)
+    movieEvent(90)
+}
+priv fn movieEvent(code:u32) needs {Host} {
+    if code==90 || code==96 {
+        if code==96 || !truth(MOVIE,b"src") {
+            // Use the matching camera. The other recording stays off the network.
+            let tall=Host.number(DISPLAY,b"clientHeight")>1.2*Host.number(DISPLAY,b"clientWidth")
+            Host.get(DATA,MOVIE,b"dataset")
+            if code==96 && ((tall && typeIs(DATA,b"lens",b"tall")) || (!tall && typeIs(DATA,b"lens",b"wide"))) {return}
+            let at=Host.number(MOVIE,b"currentTime")
+            let hold=code==96 && truth(MOVIE,b"paused")
+            if tall {setText(DATA,b"lens",b"tall");byId(ITEM,b"vertical")}
+            else {setText(DATA,b"lens",b"wide");byId(ITEM,b"recording")}
+            // A paused orientation change has no play() to start loading.
+            if hold {setText(MOVIE,b"preload",b"auto")}
+            Host.get(TEMP,ITEM,b"href");Host.set(MOVIE,b"src",TEMP)
+            if at>0.0 {setNum(MOVIE,b"currentTime",at)}
+            if hold {return}
+        }
+        byId(ITEM,b"entry")
+        setFlag(ITEM,b"hidden",true);setFlag(POSTER,b"hidden",true);setFlag(MOVIE,b"hidden",false)
+        invoke(TEMP,MOVIE,b"play",[])
+        if Host.ok(TEMP) {then(TEMP,94,0,95)}
+    } else if code==94 {
+        byId(ITEM,b"entry");setFlag(ITEM,b"hidden",true)
+    } else if code==95 && truth(MOVIE,b"paused") {
+        byId(ITEM,b"entry");setFlag(ITEM,b"hidden",false)
+    } else if code==91 || (code==93 && Host.number(MOVIE,b"readyState")==0.0) {
+        byId(ITEM,b"recording")
+        if truth(ITEM,b"download") {
+            // The standalone page has the complete MP4. Offer a direct save
+            // when the media backend cannot stream it from a data URL.
+            Host.get(TEMP,MOVIE,b"src");Host.set(ITEM,b"href",TEMP)
+            setText(ITEM,b"textContent",b"Save film")
+            Host.get(ITEM,DOC,b"documentElement")
+            Host.text(TEMP,b"data-unavailable");invoke(0,ITEM,b"setAttribute",[TEMP,TRUE])
+            invoke(0,MOVIE,b"pause",[])
+            setFlag(MOVIE,b"hidden",true);setFlag(POSTER,b"hidden",false)
+        } else if code==91 {
+            byId(ITEM,b"hint")
+            setText(ITEM,b"textContent",b"This browser could not play the film.")
+        }
+    } else if code==92 && truth(DOC,b"hidden") {
+        if !truth(MOVIE,b"paused") {
+            setFlag(MOVIE,b"autoplay",true);invoke(0,MOVIE,b"pause",[])
+        }
+    } else if code==92 && truth(MOVIE,b"autoplay") {
+        setFlag(MOVIE,b"autoplay",false)
+        movieEvent(90)
+    }
+}

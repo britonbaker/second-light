@@ -1,0 +1,140 @@
+namespace bake
+
+// Small, deterministic sfnt writer for the two original caps fonts. Both
+// use unhinted, simple glyf records. Point deltas are always signed words.
+fn sfWord(mut b:Vec<u8>,x:i32) {b.push_u16_be(((x+65536)%65536).to_u16())}
+fn sfTag(mut b:Vec<u8>,s:str) { for i in 0..4u64 {b.push(s.byte(i))} }
+fn words(mut b:Vec<u8>,xs:[i32]) {for x in xs {sfWord(mut b,x)}}
+fn zeros(mut b:Vec<u8>,n:u64) { for _ in 0..n {b.push(0)} }
+fn alignTable(mut b:Vec<u8>) {while b.len()%4!=0 {b.push(0)}}
+fn sfSum(b:[u8])->u32 {
+    let n=0u32
+    for i in 0..(b.len()/4) {n=n.wrapping_add(std.bytes.load_u32_be(b,i*4))}
+    n
+}
+fn sfAdd(mut file:Vec<u8>,k:u64,key:str,mut data:Vec<u8>) {
+    let pos=12+16*k
+    let n=data.len()
+    let at=file.len()
+    alignTable(mut data)
+    for i in 0..4u64 {file[pos+i]=key.byte(i)}
+    file.put_u32_be(pos+4,sfSum(data))
+    file.put_u32_be(pos+8,at.to_u32());file.put_u32_be(pos+12,n.to_u32())
+    file.append_copy(data)
+}
+fn bounds(l:Letter)->[i32;4] {
+    if l.xy.len()==0 {return [0,0,0,0]}
+    let box:[i32;4]=[1000,1000,-1000,-1000]
+    for p in l.xy {
+        for k in 0..2u64 {
+            if p[k]<box[k] {box[k]=p[k]}
+            if p[k]>box[k+2] {box[k+2]=p[k]}
+        }
+    }
+    box
+}
+fn sfGlyph(mut out:Vec<u8>,l:Letter,box:[i32;4]) {
+    if l.xy.len()==0 {return}
+    out.push_u16_be(l.ends.len().to_u16())
+    words(mut out,box)
+    for end in l.ends {out.push_u16_be(end)}
+    out.push_u16_be(0)
+    for flag in l.flags {out.push(flag)}
+    for axis in 0..2u64 {
+        let prev=0i32
+        for p in l.xy {sfWord(mut out,p[axis]-prev);prev=p[axis]}
+    }
+    alignTable(mut out)
+}
+fn sfCmap()->Vec<u8> {
+    // Format 4. Lowercase keys intentionally select the matching capitals.
+    let b:Vec<u8>=Vec.new()
+    words(mut b,[0,2, 0,3,0,20, 3,1,0,20, 4,64,0,12,8,2,4])
+    words(mut b,[96,122,126,160,8226,-1,0, 32,97,123,160,8226,-1])
+    words(mut b,[-31,-63,-57,-159,-8156,1, 0,0,0,0,0,0])
+    b
+}
+fn sfNames(display:bool)->Vec<u8> {
+    let family=if display {"SL Foundry"} else {"SL Gauge"}
+    let ps=if display {"SLFoundry-Regular"} else {"SLGauge-Regular"}
+    let b:Vec<u8>=Vec.new();let names:Vec<u8>=Vec.new()
+    words(mut b,[0,6,78])
+    let id=1i32
+    for s in [family.clone(),"Regular","1.000;SLIT;$ps",family.clone(),"Version 1.000",ps.clone()] {
+        words(mut b,[3,1,1033,id,(s.len()*2).to_i32(),names.len().to_i32()])
+        for i in 0..s.len() {names.push_u16_be(s.byte(i).to_u16())}
+        id+=1
+    }
+    b.append_copy(names)
+    b
+}
+fn sfOs2(avg:i32,display:bool)->Vec<u8> {
+    let b:Vec<u8>=Vec.new()
+    words(mut b,[4,avg,400,5,0,650,600,0,75,650,600,0,350,50,285,0])
+    b.push(2);b.push(if display {5u8} else {11u8});b.push(6);b.push(if display {3u8} else {9u8})
+    zeros(mut b,6)
+    b.push_u32_be(0x80000003);zeros(mut b,12)
+    sfTag(mut b,"SLIT")
+    words(mut b,[192,32,8226,800,-200,100,800,200])
+    b.push_u32_be(1);b.push_u32_be(0)
+    words(mut b,[660,660,0,32,1])
+    b
+}
+fn sfnt(display:bool)->Vec<u8> {
+    let file:Vec<u8>=Vec.with_capacity(16000)
+    file.push_u32_be(0x10000)
+    words(mut file,[10,128,3,32])
+    zeros(mut file,160)
+    let glyf:Vec<u8>=Vec.new();let loc:Vec<u8>=Vec.new();let met:Vec<u8>=Vec.new()
+    let box:[i32;4]=[1000,1000,-1000,-1000]
+    let maxW=0i32;let minRight=1000i32;let sum=0i32
+    let maxPoints=0i32;let maxContours=0i32
+    for id in 0..71u64 {
+        let cp=if id==0 {0u8} else if id==11 {127u8} else if id<=65 {id.to_u8()+31} else if id==70 {42u8} else {id.to_u8()+57}
+        let l=letter(cp,display)
+        let bb=bounds(l)
+        for k in 0..2u64 {
+            if bb[k]<box[k] {box[k]=bb[k]}
+            if bb[k+2]>box[k+2] {box[k+2]=bb[k+2]}
+        }
+        if l.width.to_i32()>maxW {maxW=l.width.to_i32()}
+        if l.width.to_i32()-bb[2]<minRight {minRight=l.width.to_i32()-bb[2]}
+        if l.xy.len().to_i32()>maxPoints {maxPoints=l.xy.len().to_i32()}
+        if l.ends.len().to_i32()>maxContours {maxContours=l.ends.len().to_i32()}
+        sum+=l.width.to_i32()
+        loc.push_u32_be(glyf.len().to_u32())
+        words(mut met,[l.width.to_i32(),bb[0]])
+        sfGlyph(mut glyf,l,bb)
+    }
+    loc.push_u32_be(glyf.len().to_u32())
+    let os=sfOs2((sum+35)/71,display)
+    let cmap=sfCmap()
+    sfAdd(mut file,0,"OS/2",mut os);sfAdd(mut file,1,"cmap",mut cmap)
+    sfAdd(mut file,2,"glyf",mut glyf)
+    let head:Vec<u8>=Vec.new()
+    for x in [0x10000u32,0x10000,0,0x5f0f3cf5] {head.push_u32_be(x)}
+    words(mut head,[3,1000])
+    head.push_u64_be(3881347200);head.push_u64_be(3881347200)
+    words(mut head,box)
+    words(mut head,[0,8,2,1,0])
+    let headStart=file.len()
+    sfAdd(mut file,3,"head",mut head)
+    let h:Vec<u8>=Vec.new()
+    h.push_u32_be(0x10000)
+    words(mut h,[800,-200,100,maxW,box[0],minRight,box[2],1,0,0,0,0,0,0,0,71])
+    sfAdd(mut file,4,"hhea",mut h);sfAdd(mut file,5,"hmtx",mut met)
+    sfAdd(mut file,6,"loca",mut loc)
+    let mx:Vec<u8>=Vec.new()
+    mx.push_u32_be(0x10000)
+    words(mut mx,[71,maxPoints,maxContours,0,0,1,0,0,0,0,0,0,0,0])
+    sfAdd(mut file,7,"maxp",mut mx)
+    let names=sfNames(display)
+    sfAdd(mut file,8,"name",mut names)
+    let post:Vec<u8>=Vec.new()
+    post.push_u32_be(0x30000);post.push_u32_be(0)
+    words(mut post,[-95,50]);post.push_u32_be(if display {0u32} else {1u32});zeros(mut post,16)
+    sfAdd(mut file,9,"post",mut post)
+    let adjustment=0xb1b0afbAu32.wrapping_sub(sfSum(file))
+    file.put_u32_be(headStart+8,adjustment)
+    file
+}

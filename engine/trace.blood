@@ -1,0 +1,265 @@
+namespace projection
+
+// A nine-second inspection. All timings are absolute and seekable so motion
+// blur, the interactive player and the stereo score share one clock.
+const IGNITE:f32=0.216
+const DROP_HIT:f32=6.566
+const KNOCK:f32=7.274
+const RELEASE:f32=8.554
+
+fn driftTo(t:f32,a:f32,b:f32)->f32 {
+    let x=std.num.clamp((t-a)/(b-a),0.0,1.0)
+    x*x*x*(10.0+x*(6.0*x-15.0))
+}
+fn twitch(t:f32,start:f32,speed:f32,decay:f32)->f32 {
+    let x=std.num.max(0.0,t-start)
+    (x*speed).sin()*(-decay*x).exp()
+}
+fn inspection(mut s:[f32],t:f32) {
+    let phase=t*motion.TAU/9.0
+    let lift=driftTo(t,0.0,0.62)
+    let right=ramp(0.185,0.934,t)
+    let back=ramp(0.745,1.42,t)
+    let across=ramp(1.967,2.66,t)
+    let pass=ramp(2.17,3.19,t)
+    let recoil=driftTo(t,STARTLE,STARTLE+0.22)
+    let returnToPrint=driftTo(t,3.49,4.32)
+    let easeIn=driftTo(t,3.69,6.19)
+    let followDrop=ramp(5.52,6.76,t)
+    let flinch=driftTo(t,KNOCK+0.108,KNOCK+0.444)
+    let recenter=driftTo(t,7.595,8.25)
+    let reset=driftTo(t,8.46,9.0)
+    let on=ramp(IGNITE-0.022,IGNITE+0.028,t)*(1.0-ramp(RELEASE-0.018,RELEASE+0.040,t))
+    let jump=recoil-returnToPrint
+    let jerk=twitch(t,STARTLE+0.022,33.3,8.8)
+    let second=twitch(t,KNOCK+0.17,29.1,7.8)
+    let knock=flinch-recenter
+    let switch=twitch(t,IGNITE,55.0,29.0)+twitch(t,RELEASE,47.0,25.0)
+    let strain=0.57*ramp(STARTLE,3.36,t)+0.43*ramp(KNOCK,7.47,t)
+    let tremor=strain*((52.21*t).sin()+0.6*(70.27*t+1.27).sin()+0.34*(37.27*t).cos())
+    let flutter=strain*((57.37*t+1.38).sin()+0.53*(42.81*t).cos()+0.28*(76.73*t).sin())
+    let airy=0.025*(phase*3.0).sin()+0.010*(phase*7.0).sin()+0.003*(phase*23.0).sin()
+    let sway=0.031*(phase*2.0).sin()+0.014*(phase*8.0).sin()
+    let scan=0.10*lift+1.44*right-0.88*back-0.35*across-1.99*pass
+    let dx=scan+1.50*jump+0.23*returnToPrint-0.027*easeIn+0.043*followDrop+0.826*knock
+    let dy=0.21*lift+0.26*right+0.34*back-0.39*across+0.168*pass+0.50*jump-0.046*easeIn-0.307*followDrop+0.171*knock
+    let dz=0.51*lift-0.39*right-1.74*back+1.23*across+0.50*pass-0.27*jump+0.085*followDrop+0.055*knock
+    let w=1.0-reset
+    s[0]=0.341+sway+w*(dx+0.17*jerk-0.11*second+0.033*tremor+0.036*(8.0*t).sin())
+    let rise=driftTo(t,STARTLE+0.315,STARTLE+0.756)-driftTo(t,STARTLE+0.926,STARTLE+1.324)
+    s[1]=0.104+airy+0.292*rise+w*(dy-0.24*jerk+0.21*second+0.027*flutter-0.095*switch+0.052*(4.7*t).sin())
+    s[2]=0.735+0.32*airy+w*(dz+0.062*jerk+0.067*second+0.015*tremor)
+    let settle=driftTo(t,STARTLE+0.501,STARTLE+0.999)-driftTo(t,STARTLE+1.033,STARTLE+1.492)
+    s[0]+=1.011*settle
+    // Camera-relative lens centre in the composition. The lamp has its
+    // own pivot, weight and follow-through. It moves much less than the spot.
+    s[3]=0.617+w*(-0.095*lift+0.094*right-0.042*back-0.089*pass+0.163*jump+0.062*jerk-0.013*easeIn+0.123*knock+0.041*second+0.007*tremor)+0.51*sway
+    s[4]= -0.837+w*(0.157*lift-0.108*right+0.057*back-0.015*across+0.198*pass-0.137*jump-0.068*jerk-0.034*switch-0.026*easeIn-0.024*followDrop-0.079*knock+0.044*second+0.008*flutter)+0.47*airy
+    s[6]=on
+    s[7]=4.0
+    s[8]=phase
+    let look=driftTo(t,2.37,3.36)
+    let lean=driftTo(t,3.61,6.07)-driftTo(t,7.387,8.83)
+    let pull=driftTo(t,3.14,3.37)-driftTo(t,3.43,4.18)
+    let turn=driftTo(t,7.4,7.87)-driftTo(t,7.9,8.91)
+    let head=twitch(t,3.174,27.6,8.1)+twitch(t,7.45,29.6,8.7)
+    // The recoil drops the eye towards table height. Hold the back
+    // edge in shot without turning the lens along the crossing.
+    let duck=driftTo(t,STARTLE+0.04,STARTLE+0.467)-driftTo(t,STARTLE+1.06,STARTLE+1.89)
+    // Azimuth, elevation and independent wrist roll.
+    s[9]=0.425+0.016*phase.sin()+w*(0.022*right-0.071*look-0.148*lean+0.034*turn+0.014*head)
+    s[10]=0.581-0.284*duck+0.008*(phase*2.0).sin()+w*(-0.046*back-0.052*look-0.156*lean+0.035*followDrop-0.011*head)
+    s[11]= -0.23+0.034*(phase*3.0).sin()+w*(-0.047*lift+0.18*right-0.173*back-0.152*pass+0.485*jump+0.27*jerk+0.107*easeIn-0.371*knock+0.21*second+0.043*switch+0.018*flutter)
+    // Head lags the eye. Move the camera through the room on a fixed lens.
+    s[12]=0.110+0.015*phase.sin()+w*(0.129*right-0.17*across-0.311*look-0.800*lean+0.062*pull+0.321*turn+0.043*head)
+    s[13]=0.382+0.109*duck+0.019*(phase*2.0).sin()+w*(0.078*back+0.12*lean+0.063*pull-0.186*followDrop+0.09*turn-0.032*head)
+    s[14]=0.195+0.014*(phase*3.0).sin()+w*(-0.139*back+0.19*look+0.498*lean+0.066*followDrop)
+    s[15]=11.41+0.056*phase.sin()+w*(-0.31*lift-0.34*look+0.699*pull-4.78*lean+0.77*turn+0.116*head)
+    // One physical lens for the whole inspection. Only range and
+    // incidence can change the size of the spot on a surface.
+    s[22]=0.9794
+    s[5]=s[15]-4.35+w*(0.079*lift+0.247*jump+0.082*jerk+0.126*easeIn+0.23*knock-0.026*second)+0.026*(phase*2.0).sin()
+    s[23]=w*(0.018*jerk+0.021*head-0.025*lean+0.045*turn)
+
+    // Back off the print in time to catch a second movement in the
+    // distance. Hold the lens still while it passes, then resume the scan.
+    let secondAge=t-STARTLE-RETURN_AFTER
+    let wait=driftTo(secondAge,-0.93,0.47)-driftTo(secondAge,1.086,2.016)
+    if wait>0.0 {
+        let gap=s[15]-s[5]
+        s[9]+=(0.154-s[9])*wait
+        s[10]+=(0.201-s[10])*wait
+        s[12]+=( -0.39-s[12])*wait
+        s[13]+=(0.55-s[13])*wait
+        s[14]+=(0.313-s[14])*wait
+        s[15]+=(10.61-s[15])*wait
+        s[5]=s[15]-gap
+        s[23]*=1.0-wait
+        s[0]+=( -0.81-s[0])*wait
+        s[1]+=(1.046-s[1])*wait
+        s[2]+=(0.79-s[2])*wait
+    }
+}
+
+// Interactive contact uses the same cone and projected screen as Trace.
+// The target is in front of every other caster on this set. Its +Z face
+// has an unobstructed light path when both viewer and lens are in front.
+fn seesPrint(g:[f32])->bool {
+    if g[60]!=4.0 || g[55]<0.62 {return false}
+    let x=g[64]-0.026;let y=g[65]+0.084;let z=g[66]+g[86]
+    if g[50]<=z || g[54]<=z {return false}
+    let w=g[3]*x+g[7]*y+g[11]*z+g[15]
+    if w<=0.0 || (g[0]*x+g[4]*y+g[8]*z+g[12]).abs()>=w {return false}
+    if (g[1]*x+g[5]*y+g[9]*z+g[13]).abs()>=w {return false}
+    let ray=unit([x-g[52],y-g[53],z-g[54]])
+    dot(ray,[g[56],g[57],g[58]])>=g[59]+0.12*(1.0-g[59])
+}
+// Keep the rear lane in view while waiting. This depends only on the
+// player's stance, never on the timing or direction of a later run.
+fn watchLane(mut s:[f32],t:f32) {
+    let drop=driftTo(t,0.046,0.49)
+    s[9]-=std.num.max(0.0,s[9]-0.399)*drop
+    s[10]-=std.num.max(0.0,s[10]-0.217)*drop
+    s[13]+=std.num.max(0.0,0.585-s[13])*drop
+}
+// The same wrist angle moves a nearby spot less than a distant one.
+// Use depth along the view axis so the recoil never sweeps a close aim
+// across the back wall. The aperture is independent of this motion.
+priv fn aimScale(s:[f32])->f32 {
+    let horizontal=(s[0]-s[12])*s[9].sin()+(s[2]-s[14])*s[9].cos()
+    let depth=s[5]-horizontal*s[10].cos()-(s[1]-s[13])*s[10].sin()
+    0.15+0.85*ramp(3.6,6.5,depth)
+}
+// Flinch after a close footfall, not as Wide enters the edge of the beam.
+// This is a wrist motion. The player's spring, grip and camera stay intact.
+// The spot leads the heavier lamp, then the hand checks the swing twice.
+priv fn startledGrip(mut lamp:[f32],age:f32,direction:f32,seed:u32) {
+    let varying=seed!=0
+    let strength=if varying {0.91+0.24*dice(seed^0x50b56c0c)} else {1.0f32}
+    let delay=if varying {0.026*dice(seed^0x65427017)} else {0.012f32}
+    let t=age-PASS_CENTRE-0.081-delay
+    let lift=driftTo(t,0.0,0.111)-driftTo(t,0.149,0.443)
+    let lag=driftTo(t,0.017,0.154)-driftTo(t,0.186,0.548)
+    let check=driftTo(t,0.222,0.371)-driftTo(t,0.382,0.673)
+    let ease=1.0-driftTo(t,0.669,0.886)
+    let shake=(twitch(t,0.103,42.8,6.4)+0.34*twitch(t,0.267,61.2,8.6))*ease
+    let fumble=twitch(t,0.14,32.7,5.32)*ease
+    let recoil=strength*(lift-0.24*check)
+    let hand=strength*(lag-0.17*check)
+    let side=direction*strength
+    let reach=aimScale(lamp)
+    lamp[0]+=reach*side*(0.47*lift-0.27*check+0.105*fumble)
+    lamp[1]+=reach*(1.01*recoil+0.109*shake)
+    lamp[2]-=reach*0.20*recoil
+    lamp[3]-=(0.11-0.057*direction)*hand-0.027*fumble
+    lamp[4]+=0.182*hand+0.031*shake
+    lamp[5]+=0.173*hand
+    lamp[11]+=side*(0.41*lift-0.143*check+0.16*fumble)-0.06*lag
+}
+
+fn surprise(mut s:[f32],t:f32) {
+    // Offset the evaluated pose, never the input spring. Its original
+    // target is retained even when the user keeps dragging through this.
+    let pull=driftTo(t,0.0,0.174)-driftTo(t,0.31,0.912)
+    let wobble=twitch(t,0.008,32.4,8.41)
+    let soften=1.0-driftTo(t,0.44,1.06)
+    let hold=driftTo(t,0.34,0.711)-driftTo(t,0.997,1.42)
+    let reach=aimScale(s)
+    s[0]+=reach*(1.03*pull+0.18*wobble+1.064*hold)
+    s[1]+=reach*(0.42*pull-0.23*wobble+0.398*hold)
+    s[3]+=0.12*pull+0.042*wobble
+    s[4]-=0.108*pull+0.052*wobble
+    s[11]+=0.397*pull+0.228*wobble
+    s[23]+=0.011*wobble*soften
+}
+
+// The light always looks through the same lens. A press traverses a real
+// dark interval, then the next material appears when the contact closes.
+// Pose tags 5/7/6/4 select a moving slide, registered chart, snow and tiles.
+const CLICK_AT:f32=1.58
+const BLACKOUT:f32=0.131
+const CHART_HOLD:f32=2.0
+const CITY_HOLD:f32=2.0
+fn lead(layer:u32)->f32 {if layer==5 {CHART_HOLD+CITY_HOLD} else if layer==4 {CHART_HOLD} else {0.0}}
+fn filmSeconds(layer:u32)->f32 {if layer==FEATURE {FEATURE_SECONDS} else {9.0+lead(layer)}}
+fn filmFrames(layer:u32)->u64 {(filmSeconds(layer)*30.0).to_u64()}
+fn pressLamp(mut s:[f32],age:f32) {
+    let opening=ramp(-0.022,0.016,age)
+    let closing=ramp(BLACKOUT-0.016,BLACKOUT+0.033,age)
+    let pressure=driftTo(age,-0.108,0.023)-driftTo(age,0.063,0.276)
+    let flex=twitch(age,0.0,58.0,20.3)+0.72*twitch(age,BLACKOUT,54.0,22.3)
+    s[6]*=sat(1.0-opening+closing)
+    s[1]-=0.039*pressure+0.065*flex
+    s[4]-=0.028*pressure+0.025*flex
+    s[11]+=0.061*pressure+0.034*flex
+}
+fn projectionCut(mut s:[f32],elapsed:f32,layer:u32) {
+    // Both takes use the same chart. Pan left with the slide in the lens,
+    // switch in place, then retrace the arc with the chart fixed to the set.
+    let longer=layer==5
+    let t=std.num.max(0.0,elapsed-CHART_HOLD)
+    let last=CLICK_AT+lead(layer)-CHART_HOLD
+    // Pause the trajectory in the middle of an ordinary look at the
+    // rear cube. The extended cut uses the pause to explore the diorama.
+    let local=if longer {t-std.num.clamp(t-1.62,0.0,CITY_HOLD)} else {t}
+    inspection(mut s,local)
+    let visit=if longer {driftTo(t,1.682,2.625)-driftTo(t,2.943,3.685)} else {0.0}
+    let pan=if longer {driftTo(t,1.91,2.87)-driftTo(t,2.917,3.657)} else {0.0}
+    let breath=if longer {ramp(1.63,2.02,t)-ramp(3.27,3.67,t)} else {0.0}
+    // Travel from the office frontage into the hotel-cinema intersection.
+    // The source keeps its original iris and physical lens distance.
+    s[0]-=2.964*visit-0.224*pan+0.041*breath*(t*5.1).cos()
+    s[1]-=0.369*visit-0.024*pan+0.045*breath*(t*6.8).cos()
+    s[2]+=0.327*visit+0.486*pan
+    s[3]-=0.097*visit+0.012*breath*(t*5.1).cos()
+    s[4]+=0.091*visit+0.015*breath*(t*5.2).sin()
+    s[5]-=2.319*visit
+    s[9]-=0.044*pan
+    s[10]-=0.068*visit
+    s[11]-=0.18*visit
+    s[12]-=1.332*visit
+    s[13]+=0.088*visit
+    s[14]-=0.232*visit
+    s[15]-=2.319*visit
+    s[23]-=0.011*pan
+    // The two chart passes share a stationary tripod and one lens.
+    // Ease into the operator's eye only after the second click.
+    let lock=1.0-driftTo(t,1.64,2.53)+driftTo(local,8.28,9.0)
+    if lock>0.0 {
+        let gap=s[15]-s[5]
+        let lens:[f32;7]=[0.448,0.593,0.065,0.37,0.096,11.31,0.0]
+        let lanes:[u64;7]=[9,10,12,13,14,15,23]
+        for i in 0..7u64 {
+            let j=lanes[i]
+            s[j]+=(lens[i]-s[j])*lock
+        }
+        s[5]=s[15]-gap
+    }
+    // A moment of stillness on the print block makes the change legible.
+    // Only the initial sweep switches the bulb on, even across the rewind.
+    let open=1.0-driftTo(t,1.40,1.69)
+    if open>0.0 {
+        let pass=1.0-driftTo(elapsed,0.346,1.358)+driftTo(t,0.156,1.146)
+        let lift=driftTo(t,0.820,1.542)
+        let arc=(pass*3.14159265).sin()
+        let sweep:[f32;3]=[-1.242+2.85*pass-0.654*lift,0.589-0.267*arc+0.141*lift,0.79-0.28*pass-1.747*lift]
+        for i in 0..3u64 {s[i]+=(sweep[i]-s[i])*open}
+        s[3]+=(0.58+0.057*pass-s[3])*open
+        s[4]+=( -0.778-0.041*pass-s[4])*open
+        s[11]+=( -0.235+0.084*pass-s[11])*open
+    }
+    if t<0.29 {s[6]=ramp(IGNITE-0.022,IGNITE+0.028,elapsed)}
+    // Keep the dust moving while the underlying inspection waits.
+    if elapsed<CHART_HOLD {s[8]=(elapsed+9.0-CHART_HOLD)*motion.TAU/9.0}
+    if elapsed<CLICK_AT+0.056 {s[7]=5.0}
+    else if t<CLICK_AT+0.056 {s[7]=7.0}
+    else if longer && t<last+0.056 {
+        s[7]=6.0
+        // Keep weather, miniature vehicles and windows moving even when
+        // the operator holds still. Rejoin normal time in the next blink.
+        s[8]=t*motion.TAU/9.0
+    } else {s[7]=4.0}
+    pressLamp(mut s,elapsed-CLICK_AT)
+    pressLamp(mut s,t-CLICK_AT)
+    if longer {pressLamp(mut s,t-last)}
+}

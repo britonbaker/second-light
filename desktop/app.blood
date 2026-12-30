@@ -1,0 +1,115 @@
+namespace projection
+
+@c_fn("light_proc")
+pub fn proc(hwnd:u64,id:u32,w:u64,l:u64)->i64 {
+    provide {Win} {
+        if id==20 {return 1}
+        return Win.defaultProc(hwnd,id,w,l)
+    }
+}
+fn window(width:u64,height:u64)->u64 needs {Win} {
+    let cls:[u64;10]=[0;10]
+    let name=c"SecondLightProjection"
+    cls[0]=0x2000000050
+    cls[1]=Win.callback().raw()
+    cls[3]=Win.instance(0)
+    cls[4]=Win.icon(cls[3],101)
+    cls[9]=cls[4]
+    cls[5]=Win.cursor(0,32515)
+    cls[8]=name.as_ptr()
+    if Win.register(cls)==0 {return 0}
+    let style:u32=0x02cf0000
+    let rect:[i32;4]=[0,0,width.to_i32(),height.to_i32()]
+    let _=Win.adjust(mut rect,style,0)
+    let w=rect[2]-rect[0];let h=rect[3]-rect[1]
+    Win.create(0,name,c"Second Light    /    Click to switch    -    R  Replay    C  Snow    Space  Pause    M  Sound    F11  Full screen",style,(Win.metric(0)-w)/2,(Win.metric(1)-h)/2,w,h,0,0,cls[3],0)
+}
+fn number(name:std.ffi.CStr,fallback:u64,limit:u64)->u64 needs {Win} {
+    let buf:[u8;16]=[0;16]
+    let n=Win.env(name,mut buf,16).to_u64()
+    if n==0 || n>9 {return fallback}
+    let x:u64=0
+    for j in 0..n {
+        if buf[j]<48 || buf[j]>57 {return fallback}
+        x=x*10+buf[j].to_u64()-48
+    }
+    if x>limit {fallback} else {x}
+}
+fn coordinate(v:u64)->f32 {
+    let lo=(v&65535).to_f32()
+    if lo>32767.0 {lo-65536.0} else {lo}
+}
+fn clock()->u64 needs {Bg} {
+    let t:[u64;1]=[0]
+    let _=Bg.timer(mut t)
+    t[0]
+}
+
+fn nextFrame(mut s:Stage,cmd:u32,a:f32,b:f32,delta:f32) {
+    let _=step(mut s.saved,mut s.pose,mut s.data,cmd,a,b,delta,1024.0)
+}
+fn testFrames(g:[u64],mut s:Stage,trial:u64)->u8 needs {Win,Bg} {
+    let first=number(c"SL_FRAME",58,479)
+    let frames=number(c"SL_LENGTH",1,4800)
+    let fps=std.num.max(1u64,number(c"SL_HZ",24,240))
+    let start=clock()
+    for i in 0..frames {
+        let t=within((first.to_f32()+0.5)/24.0+i.to_f32()/fps.to_f32(),20.0)
+        nextFrame(mut s,6,t,0.0,0.0)
+        if s.saved[1]!=6.0 || s.data[51]!= -1.0 {return 77}
+        let err=drawNative(g,mut s)
+        if err!=0 {return err}
+    }
+    let _=Bg.poll(g[3],1,0)
+    if trial==3 {
+        let hz:[u64;1]=[0]
+        let _=Bg.frequency(mut hz)
+        let result:[u64;3]=[frames,clock()-start,hz[0]]
+        if !writeBytes(address(result),24) {return 76}
+    }
+    0
+}
+fn application(hwnd:u64,width:u64,height:u64,trial:u64)->u8 needs {Win,Bg,Wave} {
+    let g:[u64;96]=[0;96]
+    defer release(g)
+    let err=device(mut g,hwnd,width,height,trial==1)
+    if err!=0 {return err}
+    let info:[u32;112]=[0;112]
+    let packed=nativeAssets(mut g,mut info)
+    if packed!=0 {return packed}
+    let buffers=frameTargets(mut g)
+    if buffers!=0 {return buffers}
+    let ok=pipelines(mut g)
+    if ok!=0 {return ok}
+    let s=Stage{saved:[0.0;32],pose:[0.0;24],data:[0.0;416],cache:[0;176],
+        plan:[0;128],seeds:[0.0;124800],drops:[0.0;67200],control:[0.0;160]}
+    if recipe(mut s.plan,info,mut s.cache)!=1 {return 64}
+    let _=field(mut s.seeds)
+    s.data[103]=width.to_f32()/height.to_f32()
+    nextFrame(mut s,1,FEATURE.to_f32(),0.0,0.0)
+    if trial==0 || trial==2 {return playWindow(hwnd,mut g,mut s,trial==2)}
+    if trial==5 {return smokeNative(hwnd,mut g,mut s)}
+    testFrames(g,mut s,trial)
+}
+pub fn main()->u8 {
+    provide {std.Unsafe} {provide {Win,Bg,Wave} {
+        let _=Win.dpi()
+        let trial=number(c"SL_TEST",0,5)
+        if trial==4 {return auditionNative()}
+        let width=std.num.max(240u64,number(c"SL_WIDTH",1024,3840))
+        let height=std.num.max(240u64,number(c"SL_HEIGHT",1024,3840))
+        if trial==1 || trial==3 {return application(0,width,height,trial)}
+        if trial==0 {
+            let side=std.num.clamp(std.num.min(Win.metric(0),Win.metric(1)).to_u64()*4/5,320u64,1080u64)
+            width=side;height=side
+        }
+        let hwnd=window(width,height)
+        if hwnd==0 {return 10}
+        defer Win.destroy(hwnd)
+        let status=application(hwnd,width,height,trial)
+        if status!=0 && trial==0 {
+            let _=Win.warn(hwnd,c"The GPU could not start. Open the accompanying HTML player or film on this computer.",c"Second Light",48)
+        }
+        return status
+    }}
+}

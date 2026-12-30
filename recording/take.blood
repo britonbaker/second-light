@@ -1,0 +1,213 @@
+namespace projection
+
+// Recording only. No automation hooks, injected events or JS frame loop.
+// The live renderer submits its own swap texture into the shutter stack.
+priv const IN_STUDIO:bool=true
+priv const STACK:u32=304
+priv const OUTPUT_PLANE:u32=305
+priv const MAPPED:u32=306
+priv const CONFIG:u32=307
+priv const REDUCE:u32=308
+priv const READING:u32=309
+priv const POST_BASE:u32=310
+priv const DESTINATION:u32=311
+priv const BODY:u32=312
+priv const REDUCER:u32=313
+priv const DISPATCH_X:u32=314
+priv const DISPATCH_Y:u32=315
+priv const PASS_SIZE:u32=316
+priv const EVENT_ID:u32=317
+priv const ENERGY:u32=318
+priv const SECOND_MAP:u32=319
+priv fn readback(index:u32)->u32 {if index%2==0 {MAPPED} else {SECOND_MAP}}
+@derive(Copy)
+@repr(C)
+pub struct Take {
+    id:u32,index:u32,end:u32,w:u32,h:u32,part:u32,count:u32,stage:u32,retries:u32,inFlight:u32
+}
+
+priv fn planTake(mut s:Session)->bool needs {Host} {
+    attr(ITEM,INPUT,b"profile");let id=Host.num(ITEM).to_u32()
+    attr(ITEM,INPUT,b"first");let first=Host.num(ITEM).to_u32()
+    attr(ITEM,INPUT,b"end");let end=Host.num(ITEM).to_u32()
+    attr(POST_BASE,INPUT,b"send")
+    let profile=if id==5 {2u32} else if id==6 {0u32} else {id}
+    let w=takeField(profile,0);let h=takeField(profile,1)
+    if w==0 || h==0 || w%64!=0 || first>=end || end>takeField(profile,2) || !Host.ok(POST_BASE) {return false}
+    // The export profile specifies the actual attachment size, regardless
+    // of the host monitor's scale, screen resolution or browser chrome.
+    if !Host.equals(FORMAT,b"bgra8unorm") {return false}
+    if configure(mut s.c,0,w.to_f32(),12,8,6)==0 {return false}
+    s.c[6]=w.to_f32();s.c[7]=h.to_f32();s.c[93]=1.0
+    s.take=Take {id,index:first,end,w,h,part:0,count:0,stage:0,retries:0,inFlight:0}
+    true
+}
+
+priv fn emitSample(s:Session) needs {Host} {
+    Host.object(COPY);Host.set(COPY,b"texture",SWAP)
+    Host.object(ROWS);Host.set(ROWS,b"buffer",STACK)
+    setNum(ROWS,b"bytesPerRow",(s.take.w*4).to_f64())
+    setNum(ROWS,b"offset",(s.take.part*s.take.w*s.take.h*4).to_f64())
+    dimensions(s.take.w,s.take.h)
+    invoke(0,ENCODER,b"copyTextureToBuffer",[COPY,ROWS,SIZE])
+}
+
+priv fn beginTake(mut s:Session)->bool needs {Host} {
+    let v=s.take
+    if v.w!=s.c[91].to_u32() || v.h!=s.c[92].to_u32() || s.c[36]!=4.0 {return false}
+    if step(mut s.player,mut s.pose,mut s.data,1,FEATURE.to_f32(),0.0,0.0,s.c[35])==0 {return false}
+    let area=v.w*v.h
+    let n=area*3/2
+    allocateBuffer(STACK,area*4*(if v.id>=5 {1u32} else {takeField(v.id,4)}),128)
+    allocateBuffer(OUTPUT_PLANE,n,132)
+    allocateBuffer(MAPPED,n,1)
+    allocateBuffer(SECOND_MAP,n,1)
+    allocateBuffer(CONFIG,16,64)
+    allocateBuffer(ENERGY,5634*4,128)
+    let response:Vec<f32>=Vec.filled(5634,0.0)
+    for i in 0..5634u64 {response[i]=exposureValue(i.to_u32())}
+    Host.floats(CHUNK,response);invoke(0,QUEUE,b"writeBuffer",[ENERGY,ZERO,CHUNK]);Host.copy(CHUNK,0)
+    Host.val(PASS_SIZE,n.to_f64());Host.val(DISPATCH_X,((v.w+31)/32).to_f64());Host.val(DISPATCH_Y,((v.h+15)/16).to_f64())
+    byId(ITEM,b"exposure");Host.get(TEMP,ITEM,b"textContent")
+    Host.object(OBJ);Host.set(OBJ,b"code",TEMP)
+    invoke(REDUCER,DEVICE,b"createShaderModule",[OBJ])
+    Host.object(OBJ);setText(OBJ,b"layout",b"auto")
+    Host.object(PARAM);Host.set(PARAM,b"module",REDUCER);setText(PARAM,b"entryPoint",b"reduce")
+    Host.set(OBJ,b"compute",PARAM)
+    invoke(REDUCE,DEVICE,b"createComputePipeline",[OBJ])
+    invoke(ITEM,REDUCE,b"getBindGroupLayout",[ZERO])
+    listOf(LIST,[])
+    for j in 0..4u32 {
+        Host.object(ENTRY);setNum(ENTRY,b"binding",j.to_f64())
+        Host.object(PARAM);Host.set(PARAM,b"buffer",if j==0 {STACK} else if j==1 {OUTPUT_PLANE} else if j==2 {CONFIG} else {ENERGY})
+        Host.set(ENTRY,b"resource",PARAM)
+        invoke(0,LIST,b"push",[ENTRY])
+    }
+    Host.object(OBJ);Host.set(OBJ,b"layout",ITEM);Host.set(OBJ,b"entries",LIST)
+    invoke(READING,DEVICE,b"createBindGroup",[OBJ])
+    Host.get(DATA,DECK,b"dataset");setText(DATA,b"state",b"recording")
+    setFlag(CANVAS,b"hidden",false);setFlag(POSTER,b"hidden",true)
+    setText(PANEL,b"textContent",b"Recording")
+    renderNext(mut s)
+}
+
+priv fn renderNext(mut s:Session)->bool needs {Host} {
+    let i=s.take.index;let id=s.take.id
+    let count=if id>=5 {1u32} else {takeSamples(id,i)}
+    if i>=s.take.end || !(count==1 || count==3 || count==21) {return false}
+    s.take.count=count
+    for j in 0..count {
+        s.take.part=j
+        if id==5 {inspectForm(mut s.data,i)}
+        else if id==6 {
+            // The cover must retain the tiny letters on the moving
+            // calibration chart. Freeze at mid-shutter, with full MSAA.
+            let centre=(i.to_f32()+0.5)/24.0
+            if step(mut s.player,mut s.pose,mut s.data,11,centre,0.0,0.0,s.c[35])==0 {return false}
+        }
+        else if step(mut s.player,mut s.pose,mut s.data,takeField(id,3),takeTime(id,i,j).to_f32(),takeOffset(id,i,j).to_f32(),0.0,s.c[35])==0 {return false}
+        if !submit(mut s) {return false}
+    }
+    let params=[s.take.w,s.take.h,count,0u32]
+    Host.words(CHUNK,params)
+    invoke(0,QUEUE,b"writeBuffer",[CONFIG,ZERO,CHUNK])
+    Host.copy(CHUNK,0)
+    invoke(ENCODER,DEVICE,b"createCommandEncoder",[])
+    invoke(PASS,ENCODER,b"beginComputePass",[])
+    invoke(0,PASS,b"setPipeline",[REDUCE])
+    invoke(0,PASS,b"setBindGroup",[ZERO,READING])
+    invoke(0,PASS,b"dispatchWorkgroups",[DISPATCH_X,DISPATCH_Y])
+    invoke(0,PASS,b"end",[])
+    listOf(LIST,[OUTPUT_PLANE,ZERO,readback(i),ZERO]);invoke(0,LIST,b"push",[PASS_SIZE])
+    if !Host.attempt(0,ENCODER,b"copyBufferToBuffer",LIST) {return false}
+    invoke(RESULT,ENCODER,b"finish",[]);listOf(LIST,[RESULT]);invoke(0,QUEUE,b"submit",[LIST])
+    Host.drop(ENCODER,SWAP+1)
+    s.take.stage=1
+    invoke(PENDING,readback(i),b"mapAsync",[ONE])
+    then(PENDING,60,i,64)
+    true
+}
+
+priv fn cancelTake(s:Session) needs {Host} {
+    if Host.ok(POST_BASE) && s.take.stage!=3 {
+        Host.text(TEMP,b"abort");invokeText(DESTINATION,POST_BASE,b"concat",[TEMP])
+        Host.object(OBJ);setText(OBJ,b"method",b"POST")
+        invoke(PENDING,REALM,b"fetch",[DESTINATION,OBJ]);ignoreRejection(PENDING)
+    }
+}
+
+// One frame may be with the encoder and one with the GPU. Only offer a
+// complete readback when the previous upload has been acknowledged.
+// The two promises may settle in either order. Both converge here.
+priv fn offerPicture(mut s:Session)->bool needs {Host} {
+    if s.take.inFlight!=0 || s.take.stage!=2 {return true}
+    let i=s.take.index
+    invoke(RESULT,readback(i),b"getMappedRange",[])
+    Host.get(TEMP,REALM,b"Uint8Array")
+    if !construct(BODY,TEMP,[RESULT]) {return false}
+    s.take.inFlight=i+1;s.take.retries=0
+    sendPicture(i)
+    s.take.index+=1
+    s.take.stage=0
+    if s.take.index<s.take.end {return renderNext(mut s)}
+    true
+}
+priv fn takeEvent(mut s:Session,code:u32,index:u32)->bool needs {Host} {
+    if code==60 && index==s.take.index && s.take.stage==1 {
+        s.take.stage=2
+        return offerPicture(mut s)
+    }
+    if s.take.inFlight==0 || index+1!=s.take.inFlight {return false}
+    if code==62 && s.take.retries<4 {
+        s.take.retries+=1
+        Host.val(VALUE,32.0*s.take.retries.to_f64())
+        Host.callback(SUCCESS,63,index)
+        invoke(0,REALM,b"setTimeout",[SUCCESS,VALUE])
+        return true
+    }
+    if code==63 {sendPicture(index);return true}
+    if code==61 && truth(ARG,b"ok") {
+        invoke(0,readback(index),b"unmap",[]);Host.copy(BODY,0);Host.copy(RESULT,0)
+        s.take.inFlight=0
+        if index+1==s.take.end {
+            s.take.stage=3
+            setText(PANEL,b"textContent",b"Recording complete")
+            for obj in [STACK,OUTPUT_PLANE,MAPPED,SECOND_MAP,CONFIG,ENERGY] {invoke(0,obj,b"destroy",[])}
+            Host.drop(STACK,SECOND_MAP+1)
+            return true
+        }
+        return offerPicture(mut s)
+    }
+    report()
+    false
+}
+
+priv fn sendPicture(index:u32) needs {Host} {
+    Host.val(EVENT_ID,index.to_f64())
+    invokeText(DESTINATION,POST_BASE,b"concat",[EVENT_ID])
+    Host.object(OBJ);setText(OBJ,b"method",b"POST")
+    Host.set(OBJ,b"body",BODY)
+    // Keep this frame mapped until acknowledged so a lost
+    // loopback connection can be retried without re-rendering the scene.
+    invoke(PENDING,REALM,b"fetch",[DESTINATION,OBJ])
+    Host.copy(OBJ,0)
+    then(PENDING,61,index,62)
+}
+// Diagnostic only. Use the actual shader, material, rig and film projection
+// for neutral views of the generated character outside the stages.
+priv fn inspectForm(mut g:[f32],index:u32) {
+    tabletop(mut g,NOTICE_AT+PASS_CENTRE,1024.0,0.0)
+    let angle:[f32;8]=[0.0,0.69,1.5707963,-0.72,-1.5707963,3.14159265,0.0,0.0]
+    let a=angle[(index%8).to_u64()]
+    let z=rearLane(g)
+    let eye=[16.0f32,9.91,z+9.6]
+    let lamp=[14.3f32,12.4,z+6.5]
+    let axis=sightLine(lamp,[16.0,9.94,z])
+    let back=[0.0f32,0.0,1.0]
+    basis(mut g,0,eye,back,9.6)
+    basis(mut g,16,lamp,[-axis[0],-axis[1],-axis[2]],1.83)
+    for j in 0..3u64 {g[48+j]=eye[j];g[52+j]=lamp[j];g[56+j]=axis[j]}
+    g[59]=0.79;g[67]=PASS_CENTRE;g[71]=16.0;g[75]=z;g[79]=1.0
+    g[95]=9.6/4.331475874;g[99]=g[95]
+    model(mut g,2,[16.0,10.0,z],[a.sin(),0.0,a.cos()],0.0,WIDE_SCALE)
+}

@@ -1,0 +1,144 @@
+namespace projection
+
+// The same producer runs on a worker (40) or one mix at a time in a
+// temporary local instance (50..59). The live heap holds no PCM workspaces.
+priv const MIX:u32=200
+priv const LEFT:u32=201
+priv const RIGHT:u32=202
+priv const CHANNEL:u32=203
+priv const TRANSFER:u32=204
+priv const LEFT_BUF:u32=205
+priv const RIGHT_BUF:u32=206
+priv const JOB:u32=207
+priv const URL_API:u32=208
+priv const WORK_URL:u32=209
+priv const SOUND_API:u32=210
+priv const JOB_DATA:u32=211
+priv const JOB_LIST:u32=212
+priv const JOB_TYPE:u32=213
+priv const JOB_CODE:u32=214
+priv const JOB_BLOB:u32=215
+priv const JOB_CTOR:u32=216
+priv const NEXT_TIMER:u32=217
+priv const START_TIMER:u32=218
+priv const CONTEXT:u32=220
+priv const BUS:u32=221
+priv const GAIN:u32=222
+priv const PENDING_PCM:u32=224
+priv const BUFFER:u32=234
+
+priv fn synthesize(table:[u32],k:u32,mut raw:[f32],mut result:[f32])->bool needs {Host} {
+    let n=table[4+k.to_u64()].to_u64()
+    if webSound(mut raw[..2*n],mut result[..2*n],k)!=0 {return false}
+    Host.object(MIX);setNum(MIX,b"k",k.to_f64());setNum(MIX,b"rate",table[0].to_f64())
+    Host.floats(CHANNEL,result[..n]);invoke(LEFT,CHANNEL,b"slice",[])
+    Host.floats(CHANNEL,result[n..2*n]);invoke(RIGHT,CHANNEL,b"slice",[])
+    Host.copy(CHANNEL,0)
+    Host.set(MIX,b"left",LEFT);Host.set(MIX,b"right",RIGHT)
+    true
+}
+priv fn produce(code:u32)->u32 needs {Host} {
+    let table:[u32;24]=[0;24]
+    if tracks(mut table)==0 {return 0}
+    let worker=code==40
+    let id=if worker {0u32} else {code-50}
+    if id>=table[1] {return 0}
+    let cap=if worker {table[2]} else {table[4+id.to_u64()]}
+    let raw:Vec<f32>=Vec.filled(2*cap.to_u64(),0.0)
+    let result:Vec<f32>=Vec.filled(2*cap.to_u64(),0.0)
+    if !worker {
+        if synthesize(table,id,mut raw,mut result) {return 1}
+        return 0
+    }
+    for i in 0..table[1].to_u64() {
+        let k=table[14+i]
+        if !synthesize(table,k,mut raw,mut result) {
+            invoke(0,REALM,b"postMessage",[0]);return 0
+        }
+        Host.get(LEFT_BUF,LEFT,b"buffer");Host.get(RIGHT_BUF,RIGHT,b"buffer")
+        listOf(TRANSFER,[LEFT_BUF,RIGHT_BUF])
+        invoke(0,REALM,b"postMessage",[MIX,TRANSFER])
+    }
+    invoke(0,REALM,b"postMessage",[0])
+    1
+}
+priv fn disposeJob() needs {Host} {
+    if Host.ok(START_TIMER) {invoke(0,REALM,b"clearTimeout",[START_TIMER]);Host.copy(START_TIMER,0)}
+    if Host.ok(JOB) {invoke(0,JOB,b"terminate",[])}
+    if Host.ok(WORK_URL) {invoke(0,URL_API,b"revokeObjectURL",[WORK_URL])}
+    Host.drop(JOB,SOUND_API)
+    Host.drop(JOB_DATA,NEXT_TIMER)
+}
+priv fn prepareBuffer(k:u32) needs {Host} {
+    Host.get(LEFT,PENDING_PCM+k,b"left");Host.get(RIGHT,PENDING_PCM+k,b"right")
+    Host.get(TEMP,LEFT,b"length");Host.get(ITEM,PENDING_PCM+k,b"rate")
+    invoke(BUFFER+k,CONTEXT,b"createBuffer",[TWO,TEMP,ITEM])
+    invoke(0,BUFFER+k,b"copyToChannel",[LEFT,ZERO])
+    invoke(0,BUFFER+k,b"copyToChannel",[RIGHT,ONE])
+    Host.copy(PENDING_PCM+k,0);Host.drop(LEFT,CHANNEL)
+}
+priv fn acceptMix(mut s:Session) needs {Host} {
+    let k=Host.number(MIX,b"k").to_u32()
+    if k<TRACK_COUNT && !Host.ok(PENDING_PCM+k) && !Host.ok(BUFFER+k) {
+        Host.copy(PENDING_PCM+k,MIX);s.ready+=1
+        if Host.ok(CONTEXT) {prepareBuffer(k)}
+    }
+    Host.drop(MIX,JOB)
+}
+priv fn nextMix() needs {Host} {
+    Host.val(TEMP,24.0);Host.callback(SUCCESS,43,0)
+    invoke(NEXT_TIMER,REALM,b"setTimeout",[SUCCESS,TEMP])
+}
+priv fn switchLocal(mut s:Session) needs {Host} {
+    disposeJob()
+    if s.media==3 || s.media==4 {return}
+    s.media=3;s.local=0
+    nextMix()
+}
+priv fn localMix(mut s:Session) needs {Host} {
+    let table:[u32;24]=[0;24]
+    if tracks(mut table)==0 || s.media!=3 {return}
+    while s.local<table[1] {
+        let k=table[14+s.local.to_u64()]
+        s.local+=1
+        if !Host.ok(PENDING_PCM+k) && !Host.ok(BUFFER+k) {
+            if Host.fork(MODULE,50+k)==1 {acceptMix(mut s)}
+            if s.local<table[1] {nextMix()}
+            return
+        }
+    }
+}
+priv fn watchMix(progress:u32) needs {Host} {
+    if Host.ok(START_TIMER) {invoke(0,REALM,b"clearTimeout",[START_TIMER])}
+    Host.val(TEMP,3500.0);Host.callback(SUCCESS,46,progress)
+    invoke(START_TIMER,REALM,b"setTimeout",[SUCCESS,TEMP])
+}
+priv fn launchWorker()->bool needs {Host} {
+    Host.get(JOB_CTOR,REALM,b"Worker")
+    if !Host.ok(JOB_CTOR) {return false}
+    Host.get(URL_API,REALM,b"URL");Host.get(JOB_DATA,REALM,b"Blob")
+    Host.get(JOB_CODE,INPUT,b"textContent")
+    // Reuse the page's complete launch expression without editing code.
+    // The worker has no document, so its name identifies its module URL.
+    listOf(JOB_LIST,[JOB_CODE])
+    Host.object(JOB_TYPE);setText(JOB_TYPE,b"type",b"text/javascript")
+    if !construct(JOB_BLOB,JOB_DATA,[JOB_LIST,JOB_TYPE]) {return false}
+    if !attempt(WORK_URL,URL_API,b"createObjectURL",[JOB_BLOB]) {return false}
+    byId(ITEM,b"w");Host.get(TEMP,ITEM,b"href")
+    Host.object(JOB_TYPE);Host.set(JOB_TYPE,b"name",TEMP)
+    if !construct(JOB,JOB_CTOR,[WORK_URL,JOB_TYPE]) {return false}
+    onEvent(JOB,b"message",41,0);onEvent(JOB,b"error",42,0);onEvent(JOB,b"messageerror",42,0)
+    // Register the device job only after the asynchronous bridge has
+    // installed its native message callback.
+    watchMix(0)
+    Host.drop(JOB_DATA,NEXT_TIMER)
+    true
+}
+priv fn startAudio(mut s:Session) needs {Host} {
+    Host.get(SOUND_API,REALM,b"AudioContext")
+    if !Host.ok(SOUND_API) {Host.get(SOUND_API,REALM,b"webkitAudioContext")}
+    if !Host.ok(SOUND_API) {return}
+    // The speaker control should enable audio on the first gesture.
+    s.c[87]=2.0
+    if launchWorker() {s.media=1} else {switchLocal(mut s)}
+}

@@ -1,0 +1,19 @@
+namespace webship
+
+test "The web encoder reproduces literals, overlaps and a long final match" {
+    let raw:Vec<u8>=Vec.new()
+    for n in 0..200u64 {
+        raw.push_bytes(b"roof-01|roof-02|roof-01|wall-00|")
+        raw.push((n%17).to_u8())
+    }
+    for len in [1u64,10,15,64,128,300,6600] {
+        let encoded=encodeBlock(raw[..len])
+        let .Ok(decoded)=try lz4.decompress_block(encoded,len) else {assert false;return}
+        assert decoded.len()==len
+        for i in 0..len {assert decoded[i]==raw[i]}
+    }
+}
+test "Short source archives cannot be packaged" {
+    let .Ok(src)=try makeScene(b"SL03") else {assert false;return}
+    assert src.len()==0
+}

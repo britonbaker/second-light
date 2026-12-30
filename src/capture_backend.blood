@@ -1,0 +1,42 @@
+namespace shade
+
+// The same resolve runs on small native test vectors and GPU storage.
+@derive(Copy)
+struct ThreeWords { x:u32,y:u32,z:u32 }
+fn three_words(x:u32,y:u32,z:u32)->ThreeWords { ThreeWords {x,y,z} }
+fn frame_word(g:[u32],i:u32)->u32 { g[i.to_u64()] }
+fn u_from_i(a:i32)->u32 { a.to_u32() }
+
+fn captureShader() -> str needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed,ShaderError} {
+    let neutral:[u32;24]=[0xff808080;24]
+    let check=capture_block(neutral,0,4,8,3)
+    if check.z!=0x80808080 || check.x!=check.y {fail ShaderError {detail:"Capture conversion failed"}}
+    let out:str="// Generated from the capture kernels in Blood.\n"
+    out.push("@group(0) @binding(0) var<storage,read> raw: array<u32>;\n")
+    out.push("@group(0) @binding(1) var<storage,read_write> plane: array<u32>;\n")
+    out.push("@group(0) @binding(2) var<uniform> dim: vec4u;\n")
+    out.push("@group(0) @binding(3) var<storage,read> response: array<f32>;\n")
+    out.push(read_kernel("resolve")?)
+    out.push("@compute @workgroup_size(8,8) fn reduce(@builtin(global_invocation_id) id: vec3u) {\n")
+    out.push(" let x=id.x*4u; let y=id.y*2u; let w=dim.x; let h=dim.y;\n")
+    out.push(" if (x>=w || y>=h) { return; }\n")
+    out.push(" let n=x+y*w; let dst=capture_block(n,w,w*h,dim.z);\n")
+    out.push(" plane[n/4u]=dst.x; plane[(n+w)/4u]=dst.y; plane[(w*h+x+id.y*w)/4u]=dst.z;\n}\n")
+    out
+}
+
+test "The film compute kernel preserves neutral chroma and limited-range endpoints" {
+    let a:[u32;168]=[0xff000000;168]
+    for samples in [1u32,3,21] {
+        for k in 0..21u64 {
+            for c in 0..4u64 {a[8*k+c]=0xffffffff}
+        }
+        let p=capture_block(a,0,4,8,samples)
+        assert p.x==0xebebebeb && p.y==0x10101010 && p.z==0x80808080
+    }
+}
+test "A pure red BGRA sample is encoded in UV order" {
+    let a:[u32;8]=[0xffff0000;8]
+    let p=capture_block(a,0,4,8,1)
+    assert p.x==0x3f3f3f3f && p.y==p.x && p.z==0xf066f066
+}

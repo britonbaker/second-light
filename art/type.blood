@@ -1,0 +1,169 @@
+namespace bake
+
+// One source for both game masks and exported quadratic TrueType outlines.
+// Coordinates are kept in 1000 units/em throughout, baseline at zero.
+struct Letter {
+    xy:Vec<[i32;2]>
+    flags:Vec<u8>
+    ends:Vec<u16>
+    width:u64
+}
+fn letter(c:u8,display:bool)->Letter {
+    let raw=if display {foundry(c)} else {gauge(c)}
+    let width=if display {foundryWidth(c)} else {56u64}
+    let l=Letter {xy:Vec.new(),flags:Vec.new(),ends:Vec.new(),width:width*10}
+    let i=0u64
+    let start=0u64
+    while i<raw.len() {
+        let ctrl=raw[i]==-2
+        if ctrl {i+=1}
+        let point=[raw[i]*10,660-raw[i+1]*10]
+        l.xy.push(point)
+        l.flags.push(if ctrl {0u8} else {1u8})
+        i+=2
+        if i==raw.len() || raw[i]==-1 {
+            let end=l.xy.len()-1
+            if l.xy[start][0]==l.xy[end][0] && l.xy[start][1]==l.xy[end][1] {
+                l.xy.truncate(end); l.flags.truncate(end)
+            }
+            l.ends.push((l.xy.len()-1).to_u16())
+            start=l.xy.len()
+            i+=1
+        }
+    }
+    l
+}
+fn addLine(mut edges:Vec<[f64;4]>,a:[f64;2],b:[f64;2]) {
+    if a[1]!=b[1] {edges.push([a[0],a[1],(b[0]-a[0])/(b[1]-a[1]),b[1]])}
+}
+fn trace(l:Letter,scale:f64,top:f64)->Vec<[f64;4]> {
+    let path:Vec<[f64;4]>=Vec.with_capacity(96)
+    let xy:Vec<[f64;2]>=Vec.with_capacity(l.xy.len())
+    for pt in l.xy {xy.push([pt[0].to_f64()*scale,top-pt[1].to_f64()*scale])}
+    let start=0u64
+    for end16 in l.ends {
+        let end=end16.to_u64()
+        let prev=xy[start]
+        let k=start+1
+        while k<=end {
+            let b=xy[k]
+            if l.flags[k]==1 {
+                addLine(mut path,prev,b)
+                prev=b
+            } else {
+                let a=prev
+                let c=if k==end {xy[start]} else {xy[k+1]}
+                for step in 1..13u64 {
+                    let t=step.to_f64()/12.0; let s=1.0-t
+                    let now=[s*s*a[0]+2.0*t*s*b[0]+t*t*c[0],s*s*a[1]+2.0*t*s*b[1]+t*t*c[1]]
+                    addLine(mut path,prev,now)
+                    prev=now
+                }
+                k+=1
+            }
+            k+=1
+        }
+        addLine(mut path,prev,xy[start])
+        start=end+1
+    }
+    path
+}
+struct Stamp {
+    mask:Vec<u8>
+    w:u64
+    h:u64
+    top:u64
+    advance:f64
+}
+// Integrate the horizontal coverage of a span at 1/256 px precision. Eight
+// vertical samples keep the small arcs smooth. Cache by face, size and code.
+fn stamp(c:u8,display:bool,size:f64)->Stamp {
+    let l=letter(c,display)
+    let scale=size/1000.0
+    let w=(l.width.to_f64()*scale).ceil().to_u64()
+    let top=(700.0*scale).ceil().to_u64()
+    let h=top+(200.0*scale).ceil().to_u64()
+    let mask:Vec<u8>=Vec.filled(w*h,0)
+    let path=trace(l,scale,top.to_f64())
+    // Bucket only the edges that actually cross a subrow. The first
+    // pass sizes a compact, unbounded range for each set of cuts.
+    let rows=h*8
+    let counts:Vec<u64>=Vec.filled(rows,0)
+    let span:Vec<[u64;2]>=Vec.with_capacity(path.len())
+    for e in path {
+        let a=clip((low(e[1],e[3])*8.0-0.5).ceil(),0.0,rows.to_f64()).to_u64()
+        let b=clip((high(e[1],e[3])*8.0-0.5).ceil(),0.0,rows.to_f64()).to_u64()
+        span.push([a,b])
+        for r in a..b {counts[r]+=1}
+    }
+    let begin:Vec<u64>=Vec.with_capacity(rows+1)
+    let cursor=0u64
+    for r in 0..rows {
+        begin.push(cursor)
+        cursor+=counts[r]
+        counts[r]=0
+    }
+    begin.push(cursor)
+    let cuts:Vec<u64>=Vec.filled(cursor,0)
+    for i in 0..path.len() {
+        let e=path[i]
+        for r in span[i][0]..span[i][1] {
+            let v=(r.to_f64()+0.5)*0.125
+            let u=e[0]+(v-e[1])*e[2]
+            let subpixel=clip(256.0*u+0.5,0.0,(256*w).to_f64()).to_u64()
+            let at=begin[r]+counts[r]
+            while at>begin[r] && cuts[at-1]>subpixel {cuts[at]=cuts[at-1];at-=1}
+            cuts[at]=subpixel
+            counts[r]+=1
+        }
+    }
+    let area:Vec<u64>=Vec.filled(w,0)
+    for y in 0..h {
+        for i in 0..w {area[i]=0}
+        for k in begin[y*8]/2..begin[y*8+8]/2 {
+            let a=cuts[k*2];let b=cuts[k*2+1]
+            while a<b {
+                let i=a>>8
+                let stop=std.num.min(b,(i+1)<<8)
+                area[i]+=stop-a
+                a=stop
+            }
+        }
+        for x in 0..w {mask[y*w+x]=((area[x]*255+1024)>>11).to_u8()}
+    }
+    Stamp {mask:move mask,w:w,h:h,top:top,advance:l.width.to_f64()*scale}
+}
+fn printStamp(mut dst:[u32],w:u64,s:Stamp,left:u64,base:u64,ink:u32,alpha:f64)->bool {
+    if left+s.w>w || base<s.top || base-s.top+s.h>dst.len()/w {return false}
+    for y in 0..s.h {
+        let offset=(base-s.top+y)*w+left
+        for x in 0..s.w {
+            let a=s.mask[y*s.w+x]
+            if a==0 {continue}
+            dst[offset+x]=over(dst[offset+x],ink,alpha*a.to_f64()/255.0)
+        }
+    }
+    true
+}
+fn lettering(mut dst:[u32],w:u64,display:bool,msg:[u8],x:f64,y:u64,size:f64,spacing:f64,ink:u32)->bool {
+    let pen=x
+    let key:Vec<u64>=Vec.filled(128,0)
+    let cache:Vec<Stamp>=Vec.with_capacity(msg.len())
+    for c in msg {
+        let code=c.to_u64()
+        if code>=128 {return false}
+        if key[code]==0 {
+            cache.push(stamp(c,display,size))
+            key[code]=cache.len()
+        }
+        let i=key[code]-1
+        if !printStamp(mut dst,w,cache[i],pen.round().to_u64(),y,ink,1.0) {return false}
+        pen+=cache[i].advance+spacing
+    }
+    true
+}
+fn chartType()->Vec<Stamp> {
+    let cache:Vec<Stamp>=Vec.with_capacity(16)
+    for c in b"ABCDEFGH01234567" {cache.push(stamp(c,false,59.0))}
+    cache
+}

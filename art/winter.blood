@@ -1,0 +1,107 @@
+namespace bake
+
+// Slim, tapering branches. Four shared corners per section cost a third
+// of a box, leaving enough room to vary every tree rather than cloning it.
+fn limb(mut m:Mesh,root:[f64;3],tip:[f64;3],r:f64,t:f64,bark:Paint) {
+    let d=norm(diff(tip,root))
+    let a=norm(cross(d,if d[1].abs()>0.83 {FRONT} else {UP}))
+    let b=cross(d,a)
+    let ring=[a,b,mul(a,-1.0),mul(b,-1.0)]
+    let k=count(m)
+    for i in 0..4u64 {
+        let n=ring[i]
+        vertex(mut m,shifted(root,n,r),n,0.0,0.0,bark)
+        vertex(mut m,shifted(tip,n,t),n,0.0,1.0,bark)
+    }
+    for i in 0..4u32 {
+        let j=(i+1)%4
+        quad(mut m,k+i*2,k+j*2,k+j*2+1,k+i*2+1)
+    }
+}
+fn shoot(a:f64,length:f64,h:f64)->[f64;3] {[a.cos()*length,h,a.sin()*length]}
+fn elm(mut m:Mesh,x:f64,z:f64,size:f64,key:u32) {
+    let root=[x,0.006,z]
+    let lean=shoot(hash(key+83)*TAU,0.015*size,0.19*size)
+    let knee=vadd(root,lean)
+    let bark=painted(if hash(key)>0.45 {0x483b32} else {0x332f2d})
+    limb(mut m,root,knee,0.0118*size,0.0068*size,bark)
+    let leader=vadd(knee,shoot(hash(key+9)*TAU,0.021*size,0.115*size))
+    limb(mut m,knee,leader,0.007*size,0.002*size,bark)
+    for j in 0..10u32 {
+        let p=key+j*103
+        let level=j.to_f64()/9.0
+        let a=2.39996*j.to_f64()+TAU*hash(key+91)+0.59*hash(p+75)
+        let start=shifted(knee,diff(leader,knee),level*0.93)
+        let width=size*(0.77+hash(p+11)*0.51)*(1.0-0.43*level)
+        let node=vadd(start,shoot(a,0.066*width,0.073*width))
+        let out=vadd(node,shoot(a+hash(p+1)-0.5,0.037*width,0.053*size))
+        limb(mut m,start,node,0.0052*width,0.0030*size,bark)
+        limb(mut m,node,out,0.0033*size,0.0015*size,bark)
+        for i in 0..3u32 {
+            let turn=a+1.13*(i.to_f64()-1.0)+(hash(p+i*2)-0.5)*0.62
+            let joint=shifted(node,diff(out,node),if i==1 {1.0} else {0.071+0.4*hash(p+i+23)})
+            let twig=vadd(joint,shoot(turn,(0.039+0.036*hash(p+i+51))*width,(0.034+0.044*hash(p+i+31))*size))
+            limb(mut m,joint,twig,0.0021*size,0.00071*size,bark)
+            let fork=shifted(joint,diff(twig,joint),0.59)
+            let tip=vadd(fork,shoot(turn+1.37,0.031*width,(0.022+0.025*hash(p+i+41))*size))
+            limb(mut m,fork,tip,0.0014*size,0.00029*size,bark)
+        }
+        if j%3==1 {
+            limb(mut m,shifted(start,UP,0.003),shifted(node,UP,0.0023),0.0027*size,0.0014*size,powder())
+        }
+    }
+}
+fn parkSeat(mut m:Mesh,x:f64,z:f64) {
+    let oak=painted(0x71432d)
+    let iron=metal(0x282d34)
+    for k in 0..2u64 {
+        let u=x+positive(k==0)*0.033
+        box(mut m,[u,0.028,z],[0.005,0.046,0.019],iron)
+        box(mut m,[u,0.056,z-0.010],[0.004,0.03,0.004],iron)
+    }
+    for j in 0..3u64 {
+        box(mut m,[x,0.051,z+j.to_f64()*0.008-0.006],[0.090,0.004,0.006],oak)
+        box(mut m,[x,0.057+j.to_f64()*0.007,z-0.011],[0.090,0.005,0.004],oak)
+    }
+    box(mut m,[x,0.054,z+0.003],[0.09,0.003,0.021],powder())
+}
+fn parkRail(mut m:Mesh,a:[f64;3],b:[f64;3],steps:u64) {
+    let iron=metal(0x1b282b)
+    let d=diff(b,a)
+    for j in 0..2u64 {
+        let h=0.035+0.035*j.to_f64()
+        bar(mut m,shifted(a,UP,h),shifted(b,UP,h),0.0039,iron)
+    }
+    for j in 0..(steps+1) {
+        let p=shifted(a,d,j.to_f64()/steps.to_f64())
+        let gate=j%6==0 || j==steps
+        let w=if gate {0.0064f64} else {0.0021f64}
+        box(mut m,shifted(p,UP,0.045),[w,if gate {0.071} else {0.057},w],iron)
+    }
+}
+fn streetElms(mut m:Mesh) {
+    let trees=[[-3.493f64,0.103,0.89],[-2.849,0.114,0.79],[-2.711,-0.859,0.97],
+        [-2.895,0.834,1.02],[-2.331,0.899,0.81],[-1.949,0.773,0.84],
+        [-1.988,-1.171,1.01],[-1.807,-1.749,0.92],[-2.424,-1.698,0.79],
+        [-2.659,-2.517,0.94],[-1.978,-2.461,0.73],[-3.177,-2.57,1.17],
+        [-0.955,-1.649,1.08],[-0.869,-0.814,0.81],[-0.377,-0.651,0.99],
+        [-0.295,0.083,0.83],[0.222,-0.795,1.14],[0.161,-0.236,0.87],
+        [0.443,-0.386,0.88],[0.492,0.111,0.72],[0.609,-1.707,0.92],
+        [1.134,-0.817,1.23],[1.091,-1.444,0.97],[0.051,0.834,1.06],
+        [0.397,0.987,0.84],[-1.943,-3.622,1.02],[-1.041,-3.254,1.13],
+        [-0.991,-2.537,0.98],[-3.394,-1.788,0.90],[-1.733,1.297,1.11]]
+    for j in 0..trees.len() {
+        elm(mut m,trees[j][0],trees[j][1],trees[j][2],47+j.to_u32()*971)
+    }
+    for p in [[-2.751f64,0.820],[-1.895,0.889],[-2.303,-1.728],[-0.164,-0.293],[0.101,-0.292],[0.847,-0.52]] {
+        parkSeat(mut m,p[0],p[1])
+    }
+    parkRail(mut m,[-3.33,0.0,0.778],[-2.54,0.0,0.778],42)
+    parkRail(mut m,[-2.273,0.0,0.778],[-1.81,0.0,0.778],24)
+    parkRail(mut m,[-1.81,0.0,0.778],[-1.81,0.0,1.49],36)
+    parkRail(mut m,[-0.34,0.0,-0.215],[-0.04,0.0,-0.215],18)
+    parkRail(mut m,[0.097,0.0,-0.215],[0.536,0.0,-0.215],24)
+    parkRail(mut m,[0.536,0.0,-0.215],[0.536,0.0,-1.07],48)
+    parkRail(mut m,[-0.34,0.0,-0.215],[-0.34,0.0,-1.07],48)
+    parkRail(mut m,[-2.56,0.0,-1.809],[-1.764,0.0,-1.809],42)
+}

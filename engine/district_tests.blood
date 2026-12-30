@@ -1,0 +1,89 @@
+namespace projection
+
+test "The six vehicles travel in the clear wheel ruts and do not share space" {
+    let g:[f32;416]=[0.0;416]
+    let ids=[3u64,4,5,6,8,9]
+    for frame in 0..3241u64 {
+        let t=frame.to_f32()/120.0
+        districtCars(mut g,t)
+        for a in 0..6u64 {
+            let i=104+ids[a]*16
+            let x=g[i+12];let z=g[i+14]
+            let vert=a==2 || a==3
+            let off=if vert {if a==2 {x+1.346} else {x-1.570}} else if a<2 {z+2.163} else {z-0.427}
+            assert (off.abs()-0.115).abs()<0.00001
+            assert (g[i].abs()+g[i+2].abs()-1.0).abs()<0.0001
+            for b in (a+1)..6u64 {
+                let j=104+ids[b]*16
+                let other=b==2 || b==3
+                let aX=if vert {0.045f32} else {0.096f32}
+                let aZ=if vert {0.096f32} else {0.045f32}
+                let bX=if other {0.045f32} else {0.096f32}
+                let bZ=if other {0.096f32} else {0.045f32}
+                assert (x-g[j+12]).abs()>aX+bX || (z-g[j+14]).abs()>aZ+bZ
+            }
+        }
+    }
+}
+test "The 21 city exposure offsets have zero mean and the inverse projects to the same pixel" {
+    let g:[f32;416]=[0.0;416]
+    for f in [0u64,90,191] {
+        let dx=0.0f32;let dy=0.0f32
+        for j in 0..21u64 {
+            let t=(f.to_f32()+0.5+(j.to_f32()-10.0)/42.0)/24.0
+            district(mut g,t,1024.0)
+            let oldX=g[12];let oldY=g[13]
+            cityExposure(mut g,t)
+            assert g[51]== -2.0 && g[60]==2.0 && g[63]==1.0
+            dx+=(g[12]-oldX)/g[15]
+            dy+=(g[13]-oldY)/g[15]
+            if j==10 {assert g[12]==oldX && g[13]==oldY}
+            for i in 0..4u64 {
+                for v in 0..4u64 {
+                    let product=0.0f32
+                    for k in 0..4u64 {product+=g[k*4+i]*g[32+v*4+k]}
+                    let target=if i==v {1.0f32} else {0.0f32}
+                    assert (target-product).abs()<0.00006
+                }
+            }
+        }
+        assert dx.abs()<0.000002 && dy.abs()<0.000002
+    }
+}
+test "The far inspection cone keeps illuminated snow tiles past the former cutoff" {
+    let g:[f32;416]=[0.0;416]
+    let s:[u32;176]=[0;176]
+    g[51]=1.0;g[53]=1.5;g[54]=5.7;g[57]= -0.148;g[58]= -0.988987
+    g[59]=0.9794;g[91]=1.0
+    snowRanges(mut s,g)
+    assert s[50]>0 && s[50]<=14
+    let found=false
+    let tile=5*40*40*6+((2*14+7)*16*16*6)
+    for j in 0..s[50].to_u64() {
+        let a=s[51+2*j];let b=a+s[52+2*j]
+        if a<=tile && b>tile {found=true}
+    }
+    assert found
+}
+
+test "C holds the illuminated hotel, passing cars loop offstage and a click still reaches the print" {
+    let state:[f32;32]=[0.0;32]
+    let pose:[f32;24]=[0.0;24]
+    let g:[f32;416]=[0.0;416]
+    assert step(mut state,mut pose,mut g,1,5.0,0.0,0.0,900.0)==1
+    assert step(mut state,mut pose,mut g,7,67.0,0.0,0.0,900.0)==1
+    assert state[9]==1.0 && state[19]==6.0 && g[60]==2.0 && g[55]==1.0
+    let view=g[12]
+    for i in 0..1670u64 {
+        let prev=g
+        assert step(mut state,mut pose,mut g,0,0.0,0.0,0.016667,900.0)==1
+        assert g[60]==2.0 && g[55]==1.0 && g[12]==view
+        for id in [3u64,4,5,6,8,9] {
+            let a=104+id*16+if id==5 || id==6 {14u64} else {12u64}
+            assert (g[a]-prev[a]).abs()<0.013 || (g[a].abs()>7.6 && prev[a].abs()>7.6)
+        }
+    }
+    assert step(mut state,mut pose,mut g,7,9.0,0.0,0.0,900.0)==1
+    for _ in 0..30u64 {let _=step(mut state,mut pose,mut g,0,0.0,0.0,0.016667,900.0)}
+    assert g[60]==4.0 && state[22]<9.0
+}

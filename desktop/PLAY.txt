@@ -1,0 +1,10 @@
+SECOND LIGHT    /    FILM VIEW
+
+Open Second Light.exe with wgpu_native.dll beside it.
+The game opens on the movie's 20-second camera move.
+
+Mouse to aim. Click or Enter to change the world.
+Right drag to orbit. Leave the window or press R to replay.
+Space pauses. F switches the flashlight. M mutes. A selects room sound.
+C holds the snow city. 4 returns to the film. 6 selects the closer camera.
+F11 switches full screen. Escape returns to the window.

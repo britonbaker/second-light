@@ -1,0 +1,95 @@
+namespace projection
+
+// ITU-T H.264 clauses 7.3.5 and 9.2. nC comes from already coded
+// neighbours in this slice. The chroma DC table has its own context.
+const ZIG:[u64;16]=[0,1,4,8,5,2,3,6,9,12,13,10,7,11,14,15]
+fn avcLevel(mut b:BitSink,x:i32,suffix:u32,first:bool)->u32 {
+    let magnitude=if x<0 {(-x).to_u32()} else {x.to_u32()}
+    let code=magnitude*2-(if x<0 {1u32} else {2u32})
+    if first {code-=2}
+    let prefix=code>>suffix
+    if prefix<14 || (suffix!=0 && prefix<15) {
+        let mask=1u32<<suffix
+        bits(mut b,(prefix+1+suffix).to_u64(),mask|(code&(mask-1)))
+    } else if suffix==0 && code<30 {
+        bits(mut b,19,16+code-14)
+    } else {
+        let r=code-(15u32<<suffix)
+        if suffix==0 {r-=15}
+        let w=12u32
+        while r>=(1u32<<w) {r-=1u32<<w;w+=1}
+        bits(mut b,(w+4).to_u64(),1)
+        bits(mut b,w.to_u64(),r)
+    }
+    let next=std.num.max(1u32,suffix)
+    if next<6 && magnitude>(3u32<<(next-1)) {next+=1}
+    next
+}
+priv fn residual(mut b:BitSink,q:[i32],ctx:u64,dc:bool,ac:bool)->u8 {
+    let levels:[i32;16]=[0;16];let pos:[u64;16]=[0;16]
+    let total=0u64
+    let first:u64=if ac {1} else {0}
+    let count:u64=if dc {4} else {16-first}
+    for k in 0..count {
+        let x=q[if dc {k} else {ZIG[k+first]}]
+        if x!=0 {levels[total]=x;pos[total]=k;total+=1}
+    }
+    let trailing=0u64;let sign=0u32
+    while trailing<total && trailing<3 {
+        let x=levels[total-1-trailing]
+        if x!=1 && x!=-1 {break}
+        sign=sign*2+(if x<0 {1u32} else {0u32});trailing+=1
+    }
+    codeword(mut b,AVC_TOKEN[68*ctx+4*total+trailing])
+    if total==0 {return 0}
+    if trailing!=0 {bits(mut b,trailing,sign)}
+    let suffix:u32=if total>10 && trailing<3 {1} else {0}
+    let i=total-trailing
+    while i!=0 {
+        i-=1
+        suffix=avcLevel(mut b,levels[i],suffix,i+1==total-trailing && trailing<3)
+    }
+    let left=pos[total-1]+1-total
+    if total<count {
+        codeword(mut b,if dc {AVC_DC_ZERO[total*4+left]} else {AVC_ZERO[total*16+left]})
+    }
+    let k=total-1
+    while left>0 && k>0 {
+        let n=pos[k]-pos[k-1]-1
+        codeword(mut b,AVC_RUN[16*std.num.min(left,7u64)+n])
+        left-=n;k-=1
+    }
+    total.to_u8()
+}
+fn ncContext(a:u8,b:u8)->u64 {
+    let mean=if a==255 {if b==255 {0u64} else {b.to_u64()}}
+        else if b==255 {a.to_u64()} else {(a.to_u64()+b.to_u64()+1)>>1}
+    if mean<2 {0} else if mean<4 {1} else if mean<8 {2} else {3}
+}
+// Luma is in 8x8 group order. Chroma planes each have one 2x2 group
+// and an independent DC block. Missing neighbours use the 255 sentinel.
+const BX:[u64;16]=[0,1,0,1,2,3,2,3,0,1,0,1,2,3,2,3]
+const BY:[u64;16]=[0,0,1,1,0,0,1,1,2,2,3,3,2,2,3,3]
+fn sendBlocks(mut b:BitSink,q:[i32],dc:[i32],cbp:u32,mx:u64,mut above:[u8],mut left:[u8]) {
+    for j in 0..16u64 {
+        let x=mx*4+BX[j];let y=BY[j]
+        let n=0u8
+        if cbp&(1u32<<(j/4).to_u32())!=0 {
+            n=residual(mut b,q[16*j..16*j+16],ncContext(left[y],above[x]),false,false)
+        }
+        left[y]=n;above[x]=n
+    }
+    if cbp>=16 {
+        let _=residual(mut b,dc[..4],4,true,false)
+        let _=residual(mut b,dc[4..8],4,true,false)
+    }
+    for j in 0..8u64 {
+        let x=320+(j/4)*160+mx*2+j%2
+        let y=4+(j/2)
+        let n=0u8
+        if cbp>=32 {
+            n=residual(mut b,q[256+16*j..272+16*j],ncContext(left[y],above[x]),false,true)
+        }
+        left[y]=n;above[x]=n
+    }
+}

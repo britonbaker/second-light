@@ -1,0 +1,85 @@
+namespace projection
+
+@derive(Copy)
+@repr(C)
+pub struct Loader { status:u32 }
+
+@export("web_bytes")
+pub fn bootSize()->u32 {std.mem.size_of<Loader>().to_u32()}
+
+priv fn preparePage() needs {Host} {
+    Host.get(DOC,REALM,b"document");Host.get(NAV,REALM,b"navigator");Host.get(CLOCK,REALM,b"performance")
+    Host.boolean(TRUE,true);Host.boolean(FALSE,false)
+    Host.val(ZERO,0.0);Host.val(ONE,1.0);Host.val(TWO,2.0);Host.val(THREE,3.0)
+    byId(DECK,b"player");byId(DISPLAY,b"screen");byId(STAGE,b"stage")
+    byId(CANVAS,b"picture");byId(POSTER,b"still");byId(MOVIE,b"film")
+    byId(PANEL,b"panel");byId(SAFE,b"safe");byId(INPUT,b"binary")
+    Host.get(INITIAL,PANEL,b"innerHTML")
+    Host.get(GPU,NAV,b"gpu")
+    Host.get(ITEM,DOC,b"documentElement")
+    Host.text(TEMP,b"data-unavailable");invoke(0,ITEM,b"removeAttribute",[TEMP])
+}
+// Reject an older cached engine before it interprets a GPUDevice as
+// the previous launcher's pending adapter promise.
+priv fn supportsDevice(module:u32)->bool needs {Host} {
+    Host.get(TEMP,REALM,b"WebAssembly");Host.get(ITEM,TEMP,b"Module")
+    invoke(TEMP,ITEM,b"exports",[module])
+    let count=Host.number(TEMP,b"length").to_u32()
+    for i in 0..count {
+        Host.val(VALUE,i.to_f64());invoke(ITEM,TEMP,b"at",[VALUE])
+        if typeIs(ITEM,b"name",b"web_device_v1") {return true}
+    }
+    false
+}
+priv fn leaveLoading(mut s:Loader) needs {Host} {
+    s.status=2
+    invoke(0,REALM,b"clearTimeout",[TIMEOUT])
+    if Host.ok(READY_DEVICE) {invoke(0,READY_DEVICE,b"destroy",[])}
+    Host.drop(READY_DEVICE,CORE+1)
+    showFilm()
+}
+@export("web_signal")
+pub fn launch(mut s:Loader,code:u32,tag:u32)->u32 needs {Host} {
+    if code>=90 {movieEvent(code);return 0}
+    if s.status!=0 {
+        // A device may resolve after the watchdog switched to the recording.
+        if code==7 && Host.ok(ARG) {invoke(0,ARG,b"destroy",[])}
+        return 0
+    }
+    if code==0 {
+        preparePage()
+        if !Host.ok(GPU) {leaveLoading(mut s);return 0}
+        Host.val(VALUE,18000.0);Host.callback(SUCCESS,2,0)
+        invoke(TIMEOUT,REALM,b"setTimeout",[SUCCESS,VALUE])
+        // An exposed GPU entry point does not guarantee a working device.
+        // Avoid fetching both large assets for a film-only visit.
+        invoke(TEMP,GPU,b"requestAdapter",[]);then(TEMP,6,0,2)
+    } else if code==6 && Host.ok(ARG) {
+        invoke(TEMP,ARG,b"requestDevice",[]);then(TEMP,7,0,2)
+    } else if code==7 && Host.ok(ARG) {
+        Host.copy(READY_DEVICE,ARG)
+        attr(CORE,INPUT,b"module")
+        invoke(TEMP,REALM,b"fetch",[CORE]);then(TEMP,3,0,2)
+        attr(CORE,INPUT,b"scene")
+        invoke(SCENE_PENDING,REALM,b"fetch",[CORE])
+        ignoreRejection(SCENE_PENDING)
+        Host.copy(CORE,0)
+    } else if code==3 && truth(ARG,b"ok") {
+        invoke(TEMP,ARG,b"arrayBuffer",[]);then(TEMP,4,0,2)
+    } else if code==4 {
+        Host.get(TEMP,REALM,b"WebAssembly")
+        invoke(CORE,TEMP,b"compile",[ARG]);then(CORE,5,0,2)
+    } else if code==5 {
+        if !supportsDevice(ARG) {leaveLoading(mut s);return 0}
+        invoke(0,REALM,b"clearTimeout",[TIMEOUT]);Host.copy(CORE,0)
+        let status=Host.fork(ARG,0)
+        if status==0 {s.status=1} else {leaveLoading(mut s)}
+    } else {
+        leaveLoading(mut s)
+    }
+    0
+}
+test "The loader begins without a device" {
+    let state=Loader {status:0}
+    assert state.status==0
+}

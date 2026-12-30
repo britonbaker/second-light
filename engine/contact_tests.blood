@@ -1,0 +1,30 @@
+namespace projection
+
+test "A single landing has a quiet lead, a slap and a short low tail" {
+    let out:Vec<f32>=Vec.filled(2*12512,0.0)
+    let mono:Vec<f32>=Vec.filled(12480,0.0)
+    // Use the exact pan law and oscillator state used by manual mode.
+    for i in 0..56u32 {
+        for k in 0..out.len() {out[k]=0.0}
+        let seed=319933+41113*(i%7)+590179*((i/7)%2)+829273*(i/14)
+        footfall(mut out,0.054,seed,1.0,0.0,1.0,mut mono,i%2!=0)
+        let energy=0.0f32;let lead=0.0f32
+        let release=0.0f32;let slap=0.0f32
+        for j in 0..12480u64 {
+            let x=out[j*2];assert x==out[j*2+1]
+            assert x.abs()<0.84
+            if j>=2592 && j<6432 {energy+=x*x}
+            if j>=1152 && j<2160 {lead+=x*x}
+            if j>=2592 && j<4512 {
+                let d=x-out[j*2-2];slap+=d*d
+            }
+            if j>=5232 && j<7152 {
+                let d=x-out[j*2-2];release+=d*d
+            }
+            if j>=12384 {assert x==0.0}
+        }
+        assert (energy-14.9).abs()<0.0002
+        assert lead>0.000001 && lead<0.12
+        assert release<slap*0.06
+    }
+}

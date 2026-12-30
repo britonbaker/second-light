@@ -1,0 +1,147 @@
+namespace projection
+
+// The Win32 layer only translates input, manages the surface and keeps
+// the audio device fed. Pose sampling, aiming, selection, timing, drawing
+// and synthesis all use the same entry points as the WebAssembly build.
+fn fullView(hwnd:u64,mut old:[i32],full:bool) needs {Win} {
+    if full {
+        let _=Win.bounds(hwnd,mut old)
+        let _=Win.style(hwnd,-16,0x92000000)
+        let _=Win.setPosition(hwnd,0,0,0,Win.metric(0),Win.metric(1),0x0024)
+    } else {
+        let _=Win.style(hwnd,-16,0x12cf0000)
+        let _=Win.setPosition(hwnd,0,old[0],old[1],old[2]-old[0],old[3]-old[1],0x0024)
+    }
+}
+fn nativePointer(mut s:Stage,id:u64,code:u64,u:f32,v:f32) {
+    let x=1024.0*u;let y=1024.0*v
+    if id==512 && s.saved[7]==0.0 && s.saved[8]==0.0 {
+        if s.saved[4]!=0.0 {return}
+        if s.saved[9]==0.0 {nextFrame(mut s,10,0.0,0.0,0.0)}
+        if s.saved[1]==FEATURE.to_f32() {s.saved[30]=0.0}
+        let _=pick(mut s.saved[25..28],s.data,2.0*u-1.0,1.0-2.0*v)
+        return
+    }
+    let cmd=if id==512 {2u32} else if id==514 || id==517 {5u32} else if id==516 || code&4!=0 {4u32} else {3u32}
+    if cmd>=3 && cmd<=4 && s.saved[4]!=0.0 {nextFrame(mut s,7,32.0,0.0,0.0)}
+    if cmd==3 && s.saved[9]==0.0 {nextFrame(mut s,10,0.0,0.0,0.0)}
+    nextFrame(mut s,cmd,x,y,0.0)
+}
+fn nativeKey(mut s:Stage,code:u64) {
+    let keycode=if code==13 || code==76 {9u64} else {code}
+    if keycode==9 || keycode==32 || keycode==52 || keycode==54 || keycode==65 || keycode==67 || keycode==70 || keycode==77 || keycode==82 || keycode==27 {
+        nextFrame(mut s,7,keycode.to_f32(),0.0,0.0)
+    }
+}
+fn playWindow(hwnd:u64,mut g:[u64],mut s:Stage,probe:bool)->u8 needs {Win,Bg,Wave} {
+    let m=mixer()
+    let n=sizeBank(mut m)
+    let bank:Vec<f32>=Vec.filled(n,0.0)
+    if n==0 || !prepareSounds(m,mut bank) {return 72}
+    let heads:Vec<u64>=Vec.filled(BLOCKS,0)
+    let pcm:Vec<i16>=Vec.filled(QUANTUM*BLOCKS*2,0)
+    let _=connectSound(mut m,mut heads)
+    defer closeSound(mut m,heads)
+    let msg:[u64;6]=[0;6]
+    let hz:[u64;1]=[0]
+    let _=Bg.frequency(mut hz)
+    let prev:[i32;4]=[0;4]
+    let rect:[i32;4]=[0;4]
+    let full=false;let active=true;let inside=false
+    let first=true;let redraw=true
+    let cx:f32= -2.0;let cy:f32= -2.0
+    // Finish cold driver work for snow, skinning and the opening before
+    // starting the sound clock. ShowWindow sees the restored first shot.
+    for t in [12.365f32,15.63,0.0] {
+        if t==0.0 {nextFrame(mut s,1,FEATURE.to_f32(),0.0,0.0)}
+        else {nextFrame(mut s,6,t,0.0,0.0)}
+        let ready=drawNative(g,mut s)
+        if ready!=0 {return ready}
+    }
+    let _=Bg.poll(g[3],1,0)
+    if !probe {let _=Win.show(hwnd,5)}
+    let last=clock()
+    let loopReport:[u64;16]=[0;16]
+    loopReport[0]=last
+    while Win.alive(hwnd)!=0 {
+        while Win.poll(mut msg,0,0,0,1)!=0 {
+            let id=msg[1]&0xffffffff
+            let code=msg[2];let val=msg[3]
+            if id==16 || id==18 {return 0}
+            if id==28 {
+                active=code!=0
+                if !active {stopSound(mut m);nextFrame(mut s,8,0.0,0.0,0.0)}
+                redraw=true;last=clock()
+            }
+            if id==256 && (val&(1<<30))==0 {
+                if code==122 || (code==27 && full) {
+                    full= !full;fullView(hwnd,mut prev,full)
+                } else {
+                    nativeKey(mut s,code)
+                    if s.saved[4]!=0.0 || s.saved[16]==4.0 {stopSound(mut m)}
+                    mixPlan(mut m,mut s,active)
+                }
+                redraw=true
+            }
+            if id==512 || id==513 || id==514 || id==516 || id==517 {
+                let x=coordinate(val);let y=coordinate(val>>16)
+                if id==513 || id==516 {let _=Win.capture(hwnd)}
+                // Suppress the synthetic move that can follow ShowWindow.
+                if id!=512 || (!first && (cx!=x || cy!=y)) {
+                    let w=std.num.max(1.0,rect[2].to_f32())
+                    let h=std.num.max(1.0,rect[3].to_f32())
+                    nativePointer(mut s,id,code,x/w,y/h)
+                    mixPlan(mut m,mut s,active)
+                    if !inside {
+                        let track:[u64;3]=[0x200000018,hwnd,0]
+                        inside=Win.tracking(track)!=0
+                    }
+                    redraw=true
+                }
+                cx=x;cy=y
+                if id==514 || id==517 {let _=Win.release()}
+            }
+            if id==675 {
+                inside=false
+                if s.saved[7]==0.0 && s.saved[8]==0.0 && s.saved[4]==0.0 && s.saved[9]!=0.0 {
+                    nativeKey(mut s,82);stopSound(mut m);redraw=true
+                }
+            }
+            if id==533 {nextFrame(mut s,8,0.0,0.0,0.0)}
+            if id==15 || id==5 {redraw=true}
+            let _=Win.dispatch(msg)
+        }
+        if Win.alive(hwnd)==0 {break}
+        let _=Win.client(hwnd,mut rect)
+        if !active || Win.minimized(hwnd)!=0 || rect[2]<2 || rect[3]<2 || (s.saved[4]!=0.0 && !redraw) {
+            if m.used>0 {stopSound(mut m)}
+            Win.sleep(16);last=clock();continue
+        }
+        let width=rect[2].to_f32();let height=rect[3].to_f32()
+        let scale=std.num.min(1.0,1440.0/(width*height).sqrt())
+        let w=std.num.max(2u64,(width*scale).round().to_u64())
+        let h=std.num.max(2u64,(height*scale).round().to_u64())
+        let resized=resizeScene(mut g,w,h)
+        if resized!=0 {return resized}
+        s.data[103]=width/height
+        let now=clock()
+        let dt=std.num.min(0.10,(now-last).to_f32()/hz[0].to_f32())
+        last=now
+        let t=playhead(m)
+        if t>=0.0 && s.saved[9]==0.0 {nextFrame(mut s,9,t,0.0,dt)}
+        else {nextFrame(mut s,0,0.0,0.0,dt)}
+        mixPlan(mut m,mut s,true)
+        if probe {m.level=0.0;m.goal=0.0}
+        if s.saved[4]==0.0 && !pumpSound(mut m,bank,heads,mut pcm) {closeSound(mut m,heads)}
+        let status=drawNative(g,mut s)
+        if status!=0 {return status}
+        if probe {
+            let check=checkLoop(hwnd,s,m,mut loopReport,hz[0])
+            if check!=1 {return check}
+        }
+        redraw=false;first=false
+        let spent=(clock()-now).to_f32()/hz[0].to_f32()
+        if spent<0.0068 {Win.sleep(((0.0068-spent)*1000.0).to_u32())}
+    }
+    0
+}

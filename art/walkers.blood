@@ -1,0 +1,71 @@
+namespace bake
+
+// 1.7 m bundled pedestrians. The stride axis, limb phase and speed travel
+// with just these vertices. Their animation needs no extra instance state.
+fn wool(rgb:u32,limb:f64,pace:f64)->Paint {coat(10.0,0.0,rgb,limb,9.0,pace)}
+fn pedestrian(mut m:Mesh,x:f64,z:f64,pace:f64,rgb:u32,hat:u32) {
+    let level=if pace==0.0 && x> -2.243 && x< -2.002 {0.023f64} else {0.016f64}
+    let p=[x,level,z]
+    let torso=wool(rgb,0.0,pace)
+    let scarf=wool(hat,0.0,pace)
+    let skin=wool(0xac7254,0.0,pace)
+    let dir=positive(pace>=0.0)
+    drum(mut m,shifted(p,UP,0.040),0.0091,0.0112,0.030,9,0,torso)
+    ellipsoid(mut m,shifted(p,UP,0.052),[0.009,0.006,0.012],9,5,torso)
+    ellipsoid(mut m,vadd(p,[0.0013*dir,0.062,0.0]),[0.0054,0.0062,0.0051],9,6,skin)
+    ellipsoid(mut m,shifted(p,UP,0.066),[0.0067,0.0047,0.0065],9,5,scarf)
+    drum(mut m,shifted(p,UP,0.057),0.0076,0.0078,0.0046,10,0,scarf)
+    for k in 0..2u64 {
+        let s=positive(k==1)
+        let stance=if pace==0.0 {0.003*s} else {0.0}
+        let boot=wool(0x19171b,s,pace)
+        let leg=wool(0x242532,s,pace)
+        let arm=wool(rgb,-2.0*s,pace)
+        let hip=vadd(p,[0.0,0.032,0.0042*s])
+        let heel=vadd(p,[stance,0.004,0.0048*s])
+        limb(mut m,hip,heel,0.0047,0.0032,leg)
+        box(mut m,vadd(heel,[0.002*dir,-0.002,0.0]),[0.011,0.006,0.0061],boot)
+        let glove=vadd(p,[0.006*dir,0.032,0.011*s])
+        limb(mut m,vadd(p,[0.0,0.053,0.0107*s]),glove,0.0044,0.0034,arm)
+        ellipsoid(mut m,glove,[0.003,0.0036,0.0032],7,4,wool(0x161e21,-2.0*s,pace))
+    }
+}
+fn visitors(mut m:Mesh) {
+    pedestrian(mut m,-1.726,0.096,-0.044,0x223443,0xc03924)
+    pedestrian(mut m,-3.018,0.087,0.052,0x9e4426,0xe4b977)
+    pedestrian(mut m,-2.222,0.091,0.0,0x402b24,0x356775)
+    pedestrian(mut m,-2.178,0.103,0.0,0x133942,0xb6945c)
+    pedestrian(mut m,-0.704,0.183,0.0,0x4b3c36,0xe1b075)
+    pedestrian(mut m,-0.663,0.185,0.0,0x1a4345,0x7b2527)
+    pedestrian(mut m,-2.452,-2.441,0.048,0x272f3f,0xb27049)
+    pedestrian(mut m,0.164,-0.307,0.0,0x844b2d,0x373c4f)
+}
+
+fn wayside(mut m:Mesh) {
+    let iron=metal(0x303842)
+    for point in [[-1.684f64,0.14],[-1.052,0.695],[-1.032,-1.865],[-1.654,-2.439],[0.29,0.135]] {
+        let x=point[0];let z=point[1]
+        drum(mut m,[x,0.075,z],0.0025,0.0035,0.145,7,0,iron)
+        for k in 0..2u64 {
+            let size:[f64;3]=if k==0 {[0.072,0.016,0.003]} else {[0.003,0.016,0.071]}
+            let y=0.132+k.to_f64()*0.019
+            box(mut m,[x,y,z],size,painted(0x114b3a))
+            box(mut m,[x,y+0.008,z],[size[0],0.0026,size[2]],powder())
+            if k==0 {
+                for j in 0..7u64 {
+                    let u=x-0.023+j.to_f64()*0.007
+                    card(mut m,[u,y,z+0.0017],[0.0036,0.0,0.0],[0.0,0.005,0.0],painted(0xded7c8))
+                }
+            }
+        }
+    }
+    for point in [[-1.925f64,0.162],[-0.453,0.153],[-2.65,0.725],[-1.762,-2.431],[0.527,0.700]] {
+        let x=point[0];let z=point[1]
+        let red=painted(0xa82216)
+        drum(mut m,[x,0.035,z],0.008,0.010,0.042,9,0,red)
+        drum(mut m,[x,0.054,z],0.0091,0.011,0.006,9,0,red)
+        drum(mut m,[x,0.059,z],0.004,0.009,0.006,9,0,powder())
+        drum(mut m,[x,0.045,z],0.0055,0.006,0.027,9,1,red)
+    }
+    visitors(mut m)
+}

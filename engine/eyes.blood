@@ -1,0 +1,122 @@
+namespace projection
+
+// Coordinate system of an eye assembly. The small outer eyes are canted
+// on the skull. The pupils keep looking down the running lane.
+priv fn orbitPoint(i:u64,x:f32,y:f32,z:f32)->[f32;3] {
+    let c=EYES[i];let axis=SOCKET_AXIS[i];let r=GLOBE_SIZE[i]
+    let co=(1.0-axis*axis).sqrt()
+    [c[0]+r*(co*x-axis*z),c[1]+r*y,c[2]+r*(axis*x+co*z)]
+}
+
+priv fn orbitShell(mut v:[f32],base:u64,eye:u64) {
+    let tau=6.28318530718f32
+    let wall=if eye==0 {1.131f32} else if eye==1 {1.154f32} else {1.179f32}
+    // Include a cap behind the globe so the socket is watertight. Turn
+    // through the lid edge into a raised rim and a narrow recessed crease.
+    skinPoint(mut v,base,orbitPoint(eye,0.0,0.0,0.52),0.22,0.0,0.0,0.0)
+    skinJoint(mut v,base,0,4,255)
+    for j in 0..ORBIT_LOOPS {
+        for k in 0..ORBIT_STEPS {
+            let i=base+1+j*ORBIT_STEPS+k
+            let a=tau*k.to_f32()/ORBIT_STEPS.to_f32()
+            let up=a.sin();let right=a.cos()
+            let u=(if eye==0 {0.815f32} else {0.841f32})*right
+            let h=if up>0.0 {0.466f32} else {0.444f32}
+            let y=h*up*(1.0-0.24*right*right)
+            let dist=(u*u+y*y).sqrt()
+            let axis=std.f32.atan2(dist,(1.0-dist*dist).sqrt())
+            let angle=axis
+            let radius=1.0f32
+            let density=0.0f32
+            let occlusion=1.0f32
+            if j<7 {
+                let turn=[-0.04f32,-0.007,0.002,0.013,0.037,0.058,0.085]
+                let edge=[0.747f32,0.983,1.006,1.040,1.046,1.037,1.034]
+                let color=[0.21f32,0.33,0.58,0.92,1.0,0.81,0.89]
+                angle+=turn[j]
+                radius=edge[j]
+                occlusion=color[j]
+                density=if j<3 {0.4} else {0.056}
+            } else {
+                let f=(j-6).to_f32()/(ORBIT_LOOPS-6).to_f32()
+                angle+=0.085+(3.14159265-axis-0.085)*(0.49*f+0.51*f*f)
+                let fold=if up>0.0 {(1.0-ramp(0.0,0.085,(f-0.22).abs()))*up} else {0.0}
+                radius=1.034+(wall-1.034)*ramp(0.0,0.36,f)-0.057*fold
+                occlusion=1.0-0.242*fold
+                density=0.06+0.15*fold
+            }
+            let spread=radius*angle.sin()/dist
+            let rim=if j<7 {0.0f32} else {ramp(0.22,0.74,-up)*ramp(7.0,13.0,j.to_f32())*(1.0-ramp(15.0,22.0,j.to_f32()))}
+            let pos=orbitPoint(eye,u*spread,y*spread*(1.0+0.22*rim),radius*angle.cos()+0.142*rim)
+            skinPoint(mut v,i,pos,occlusion,if j<=2 {0.15} else {0.0},density,0.0)
+            let q=(255.0*ramp(0.0,0.68,up.abs())*(1.0-ramp(5.0,14.0,j.to_f32()))+0.5).to_u32()
+            skinJoint(mut v,i,0,4,255-q)
+            if q!=0 {skinJoint(mut v,i,1,10+2*eye.to_u32()+(if up>0.0 {0u32} else {1u32}),q)}
+        }
+    }
+    skinPoint(mut v,base+ORBIT_COUNT-1,orbitPoint(eye,0.0,0.0,-wall),1.0,0.0,0.0,0.0)
+    skinJoint(mut v,base+ORBIT_COUNT-1,0,4,255)
+}
+
+priv fn relaxLids(mut v:[f32],base:u64,eye:u64) {
+    let rz=SOCKET_AXIS[eye];let rx=(1.0-rz*rz).sqrt()
+    for i in 0..ORBIT_COUNT {
+        let offset=(base+i)*16
+        let tag=v[offset+9].to_u32()
+        if tag<2560 {continue}
+        let q=(tag&255).to_f32()/255.0
+        let angle=q*(if (tag>>8)%2==0 {LID_DROOP} else {LID_LIFT})
+        let co=angle.cos();let sn=angle.sin()
+        for j in 0..2u64 {
+            let a=offset+4*j
+            let c=if j==0 {EYES[eye]} else {[0.0f32;3]}
+            let x=v[a]-c[0];let y=v[a+1]-c[1];let z=v[a+2]-c[2]
+            let u=rx*x+rz*z;let w=rx*z-rz*x
+            let d=co*w-sn*y
+            v[a]=c[0]+rx*u-rz*d
+            v[a+1]=c[1]+co*y+sn*w
+            v[a+2]=c[2]+rz*u+rx*d
+        }
+    }
+}
+
+priv fn eyeball(mut v:[f32],base:u64,eye:u64) {
+    let r=GLOBE_SIZE[eye]
+    let c=EYES[eye]
+    for j in 0..EYE_COUNT {
+        let n=[0.0f32,-1.0,0.0]
+        if j==EYE_COUNT-1 {n[1]=1.0}
+        else if j!=0 {
+            let b=3.14159265*(((j-1)/EYE_STEPS+1).to_f32()/(EYE_LOOPS+1).to_f32()-0.5)
+            let a=6.28318531*((j-1)%EYE_STEPS).to_f32()/EYE_STEPS.to_f32()
+            n=[b.cos()*a.sin(),b.sin(),b.cos()*a.cos()]
+        }
+        let i=base+j
+        skinPoint(mut v,i,[c[0]+r*n[0],c[1]+r*n[1],c[2]+r*n[2]],1.0,0.0,0.0,(eye+1).to_f32())
+        skinJoint(mut v,i,0,6+eye.to_u32(),255)
+        for k in 0..3u64 {v[i*16+4+k]=n[k]}
+    }
+}
+
+priv fn designWide(mut v:[f32],mut triangles:[u32],offset:u32,seed:u32,growth:f32)->bool {
+    if v.len()!=16*ACTOR_VERTS || triangles.len()!=ACTOR_IDS || !(growth>=0.0 && growth<=1.5) || offset>4294967295-ACTOR_VERTS.to_u32()+1 {return false}
+    let cursor=0u64
+    bodyShell(mut v,seed%100000000,growth)
+    rings(mut triangles,mut cursor,0,WIDTH_STEPS,BODY_LOOPS,false)
+    let eyesStart=BODY_COUNT+4*ORBIT_COUNT
+    for i in 0..4u64 {
+        let base=BODY_COUNT+ORBIT_COUNT*i
+        orbitShell(mut v,base,i)
+        rings(mut triangles,mut cursor,base,ORBIT_STEPS,ORBIT_LOOPS,true)
+    }
+    skinNormals(mut v,triangles[..cursor],eyesStart)
+    for i in 0..4u64 {
+        relaxLids(mut v,BODY_COUNT+ORBIT_COUNT*i,i)
+        let base=eyesStart+EYE_COUNT*i
+        eyeball(mut v,base,i)
+        rings(mut triangles,mut cursor,base,EYE_STEPS,EYE_LOOPS,false)
+    }
+    if cursor!=ACTOR_IDS {return false}
+    for j in 0..cursor {triangles[j]+=offset}
+    true
+}

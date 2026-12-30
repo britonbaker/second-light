@@ -1,0 +1,131 @@
+namespace webship
+
+// A deeper offline search than the default real-time LZ4 writer. The on-device
+// decoder is the unmodified Blood package. Keep blocks independent so the
+// browser needs room for only one expanded texture at a time.
+@inline @overflow(wrap)
+priv fn bucket(src:[u8],i:u64)->u64 {
+    ((std.bytes.load_u32_le(src,i)*2654435761u32)>>14).to_u64()
+}
+priv fn extra(mut out:Vec<u8>,amount:u64) {
+    let n=amount
+    while n>=255 {out.push(255);n-=255}
+    out.push(n.to_u8())
+}
+priv fn sequence(mut out:Vec<u8>,lit:[u8],dist:u64,n:u64) {
+    let code=if n>0 {n-4} else {0}
+    out.push((std.num.min(lit.len(),15u64)*16+std.num.min(code,15u64)).to_u8())
+    if lit.len()>=15 {extra(mut out,lit.len()-15)}
+    out.push_bytes(lit)
+    if n==0 {return}
+    out.push_u16_le(dist.to_u16())
+    if code>=15 {extra(mut out,code-15)}
+}
+priv fn encodeBlock(b:[u8])->Vec<u8> {
+    let out:Vec<u8>=Vec.with_capacity(8192)
+    let heads:Vec<u32>=Vec.filled(262144,0)
+    let links:Vec<u32>=Vec.filled(65536,0)
+    let i=0u64
+    let anchor=0u64
+    while i+12<=b.len() {
+        let key=bucket(b,i)
+        let ref=heads[key].to_u64()
+        let best=3u64
+        let offset=0u64
+        let stop=b.len()-5-i
+        let tries=0u64
+        while ref>0 && i+1-ref<65536 && tries<64 {
+            let j=ref-1
+            if b[i+best]==b[j+best] && std.bytes.load_u32_le(b,i)==std.bytes.load_u32_le(b,j) {
+                let n=4u64
+                while n+8<=stop && std.bytes.load_u64_le(b,i+n)==std.bytes.load_u64_le(b,j+n) {n+=8}
+                while n<stop && b[i+n]==b[j+n] {n+=1}
+                if n>best {
+                    best=n;offset=i-j
+                    if n==stop || n>=512 {break}
+                }
+            }
+            ref=links[j&65535].to_u64()
+            tries+=1
+        }
+        let next=i+1
+        if best>=4 {
+            sequence(mut out,b[anchor..i],offset,best)
+            next=i+best
+            anchor=next
+        }
+        while i<next {
+            let at=bucket(b,i)
+            links[i&65535]=heads[at]
+            heads[at]=(i+1).to_u32()
+            i+=1
+        }
+    }
+    sequence(mut out,b[anchor..],0,0)
+    out
+}
+
+@overflow(wrap)
+priv fn predict(src:[u8],slot:u64)->Vec<u8> {
+    let out:Vec<u8>=Vec.filled(src.len(),0)
+    if slot==0 || slot==11 {
+        let stride=if slot==0 {64u64} else {4u64}
+        let count=src.len()/stride
+        for c in 0..stride {
+            let last=0u8
+            for j in 0..count {
+                let v=src[j*stride+c]
+                out[c*count+j]=v-last
+                if slot==0 {last=v}
+            }
+        }
+    } else if slot==1 {
+        let last=0u32
+        for i in 0..(src.len()/4) {
+            let now=std.bytes.load_u32_le(src,4*i)
+            out.put_u32_le(4*i,now-last)
+            last=now
+        }
+    } else {
+        let _=std.slice.copy_bytes(mut out,src)
+    }
+    out
+}
+
+// SL03 keeps the original twelve block descriptors and explicit bounds.
+// A malformed source is rejected before creating a release file.
+priv fn makeScene(src:[u8])->Vec<u8> fails {lz4.Error} {
+    if src.len()<256 || std.bytes.load_u32_le(src,0)!=0x534c3032 || std.bytes.load_u32_le(src,20)!=12 {return []}
+    let out:Vec<u8>=Vec.with_capacity(3000000)
+    out.push_bytes(src[..256])
+    out.put_u32_le(0,0x534c3033)
+    for i in 0..12u64 {
+        let p=32+i*16
+        let start=std.bytes.load_u32_le(src,p).to_u64()
+        let n=std.bytes.load_u32_le(src,p+4).to_u64()
+        if start<256 || start+4>src.len() || n==0 || n>16777216 {return []}
+        let end=start+4+std.bytes.load_u32_le(src,start).to_u64()
+        if end>src.len() {return []}
+        let plain=lz4.decompress_block(src[start+4..end],n)?
+        if plain.len()!=n || (i==0 && n%64!=0) || n%4!=0 {return []}
+        let filtered=predict(plain,i)
+        let compressed=encodeBlock(filtered)
+        let verify=lz4.decompress_block(compressed,n)?
+        if verify.len()!=n {return []}
+        for k in 0..n {if verify[k]!=filtered[k] {return []}}
+        let pos=out.len().to_u32()
+        out.put_u32_le(p,pos)
+        out.push_u32_le(compressed.len().to_u32())
+        out.push_bytes(compressed)
+    }
+    out
+}
+priv fn scene() -> u8 needs {std.sys.Fs,std.sys.Stdio} fails {std.sys.IoError} {
+    let src=std.sys.Fs.read("assets/stage.lz4")?
+    let data=try {makeScene(src)?} catch {err=>{std.sys.Stdio.write_out("Invalid source block $err\n")?;return 61}}
+    if data.len()<256 {return 62}
+    data.put_u32_le(0,0x534c3036)
+    std.sys.Fs.write_atomic("site/scene.bin",data)?
+    std.sys.Stdio.write_out("Verified 12 scene blocks without an external mesh, ${data.len()} bytes\n")?
+    0
+}

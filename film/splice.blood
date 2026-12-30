@@ -1,0 +1,87 @@
+namespace projection
+
+// Reuse closed groups of pictures from this recorder's own 1024-square
+// pickup master. Accept only the exact single-sample chunk layout, codec
+// parameters and regular 24 Hz IDR cadence produced by movie.blood.
+priv fn priorWord(src:[u8],at:u64)->u64 {
+    if at>=src.len() || src.len()-at<4 {return 0}
+    let word=0u64
+    for i in 0..4u64 {word=(word<<8)+src[at+i].to_u64()}
+    word
+}
+priv fn priorBox(src:[u8],left:u64,end:u64,tag:str)->u64 {
+    if end>src.len() || left>end || tag.len()!=4 {return 0}
+    let offset=left
+    while end-offset>=8 {
+        let size=priorWord(src,offset)
+        if size<8 || size>end-offset {return 0}
+        if src[offset+4]==tag.byte(0) && src[offset+5]==tag.byte(1) &&
+            src[offset+6]==tag.byte(2) && src[offset+7]==tag.byte(3) {return offset}
+        offset+=size
+    }
+    0
+}
+priv fn priorChild(src:[u8],box:u64,skip:u64,tag:str)->u64 {
+    if box==0 {return 0}
+    priorBox(src,box+skip,box+priorWord(src,box),tag)
+}
+priv fn sourceTable(src:[u8],config:[u8])->[u64;3] {
+    let empty:[u64;3]=[0,0,0]
+    let movie=priorBox(src,0,src.len(),"moov")
+    let data=priorBox(src,0,src.len(),"mdat")
+    if movie==0 || data==0 || data+priorWord(src,data)!=src.len() {return empty}
+    let tr=priorChild(src,movie,8,"trak")
+    let media=priorChild(src,tr,8,"mdia")
+    let mdhd=priorChild(src,media,8,"mdhd")
+    if mdhd==0 || priorWord(src,mdhd+20)!=90000 {return empty}
+    let info=priorChild(src,media,8,"minf")
+    let table=priorChild(src,info,8,"stbl")
+    let desc=priorChild(src,table,8,"stsd")
+    let avc=priorChild(src,desc,16,"avc1")
+    let cfg=priorChild(src,avc,86,"avcC")
+    if avc==0 || cfg==0 || priorWord(src,avc+32)!=0x04000400 || priorWord(src,cfg)!=8+config.len() {return empty}
+    for k in 0..config.len() {if src[cfg+8+k]!=config[k] {return empty}}
+    let sc=priorChild(src,table,8,"stsc")
+    if sc==0 || priorWord(src,sc)!=28 {return empty}
+    for k in 0..4u64 {if priorWord(src,sc+12+4*k)!=1 {return empty}}
+    let timing=priorChild(src,table,8,"stts")
+    if timing==0 || priorWord(src,timing+12)!=1 || priorWord(src,timing+16)!=480 || priorWord(src,timing+20)!=3750 {return empty}
+    if priorChild(src,table,8,"ctts")!=0 {return empty}
+    let sync=priorChild(src,table,8,"stss")
+    if sync==0 || priorWord(src,sync)!=48 || priorWord(src,sync+12)!=8 {return empty}
+    for k in 0..8u64 {if priorWord(src,sync+16+4*k)!=60*k+1 {return empty}}
+    let sizes=priorChild(src,table,8,"stsz")
+    let offsets=priorChild(src,table,8,"stco")
+    if sizes==0 || offsets==0 || priorWord(src,sizes+12)!=0 || priorWord(src,sizes+16)!=480 || priorWord(src,offsets+12)!=480 {return empty}
+    if priorWord(src,sizes)!=1940 || priorWord(src,offsets)!=1936 {return empty}
+    [sizes+20,offsets+16,data+8]
+}
+priv fn copyOriginal(mut v:Track,src:[u8],entries:[u64;3],i:u64)->bool {
+    if i>=480 || (i>=240 && i<360) || v.packets.len()!=i || entries[0]==0 {return false}
+    let pos=priorWord(src,entries[1]+4*i)
+    let size=priorWord(src,entries[0]+4*i)
+    if size<60 || size>16777215 || pos<entries[2] || pos+size>src.len() {return false}
+    let key=i%60==0
+    let cursor=pos
+    // Check all twelve slice headers, including both ends of the splice.
+    for _ in 0..12u64 {
+        if cursor+5>pos+size {return false}
+        let n=priorWord(src,cursor)
+        if n==0 || cursor+4+n>pos+size || src[cursor+4]!=(if key {0x65u8} else {0x41u8}) {return false}
+        cursor+=n+4
+    }
+    if cursor!=pos+size {return false}
+    let bytes:Vec<u8>=Vec.with_capacity(size)
+    bytes.push_bytes(src[pos..pos+size])
+    sample(mut v,move bytes,3750,i.to_u32(),key)
+    true
+}
+
+test "The continuity reader refuses partial, invalid and wrong-format tables" {
+    let bytes:[u8;24]=[0,0,0,8,102,116,121,112,0,0,0,16,109,111,111,118,0,0,0,8,116,114,97,107]
+    assert priorBox(bytes,0,24,"moov")==8
+    assert priorBox(bytes,0,21,"moov")==0
+    assert priorChild(bytes,8,8,"trak")==16
+    assert sourceTable(bytes,bytes)[0]==0
+    assert priorWord(bytes,24)==0
+}

@@ -1,0 +1,98 @@
+namespace shade
+
+// One statement per logical line. Break long calls after commas or inside
+// parentheses. A typed let becomes a GPU var only if it is written later.
+fn logical_lines(source: str) -> Vec<str> fails { ShaderError } {
+    let lines: Vec<str> = Vec.new()
+    let pending: str = ""
+    let level: i32 = 0
+    for raw in source.split("\n") {
+        let s = raw.split("//")[0].trim()
+        if s == "" || s == "namespace shade" { continue }
+        for i in 0..s.len() {
+            if s.byte(i) == 40 { level += 1 }
+            if s.byte(i) == 41 { level -= 1 }
+            if level < 0 { fail ShaderError { detail: "extra parenthesis in $s" } }
+        }
+        if pending.len() > 0 { pending.push(" ") }
+        pending.push(s)
+        if level == 0 {
+            lines.push(pending)
+            pending = ""
+        }
+    }
+    if level != 0 { fail ShaderError { detail: "missing close parenthesis" } }
+    lines
+}
+
+fn loop_header(line: str) -> str fails { ShaderError } {
+    let parts = line.split(" ")
+    if parts.len() != 5 || parts[2] != "in" { fail ShaderError { detail: "expected integer range in $line" } }
+    let bounds = parts[3].replace("i32", "").split("..")
+    if bounds.len() != 2 { fail ShaderError { detail: "bad loop bounds in $line" } }
+    let index = parts[1]
+    "for (var $index = ${bounds[0]}; $index < ${bounds[1]}; $index++) {"
+}
+
+fn statement(s: str, writes: str) -> str fails { ShaderError } {
+    if s == "}" || s == "} else {" { return s.clone() }
+    if s.starts_with("fn ") { return signature(s)? }
+    if s.starts_with("for ") { return loop_header(s)? }
+    if s.starts_with("if ") || s.starts_with("} else if ") {
+        if !s.ends_with(" {") { fail ShaderError { detail: "expected block in $s" } }
+        let prefix = if s.starts_with("if ") { "if " } else { "} else if " }
+        let cond = expr(s[prefix.len()..s.len()-2])?
+        return "$prefix($cond) {"
+    }
+    if s == "return killed()" { return "discard;" }
+    if s.starts_with("return ") {
+        let value = expr(s[7..s.len()])?
+        return "return $value;"
+    }
+    let pair = s.split(" = ")
+    if pair.len() != 2 { fail ShaderError { detail: "unsupported statement $s" } }
+    let value = expr(pair[1])?
+    if s.starts_with("let ") {
+        let kv = pair[0].replace("let ", "").split(": ")
+        if kv.len() != 2 { fail ShaderError { detail: "shader locals need an explicit type in $s" } }
+        let name = kv[0]
+        let t = gpu_type(kv[1])?
+        let key = if writes.contains("|$name|") { "var" } else { "let" }
+        return "$key $name: $t = $value;"
+    }
+    "${pair[0]} = $value;"
+}
+
+fn lower(source: str) -> str fails { ShaderError } {
+    let lines = logical_lines(source)?
+    let out: str = ""
+    let depth: u64 = 0
+    let writes: str = ""
+    for i in 0..lines.len() {
+        let s = lines[i]
+        if s.starts_with("fn ") {
+            if depth != 0 { fail ShaderError { detail: "nested function $s" } }
+            writes = "|"
+            for j in (i+1)..lines.len() {
+                let other = lines[j]
+                if other.starts_with("fn ") { break }
+                if other.contains(" = ") && !other.starts_with("let ") {
+                    let lhs = other.split(" = ")[0].split(".")[0].trim()
+                    writes.push("$lhs|")
+                }
+            }
+            out.push("\n")
+        }
+        if s.starts_with("}") {
+            if depth == 0 { fail ShaderError { detail: "extra close brace" } }
+            depth -= 1
+        }
+        for _k in 0..depth { out.push("  ") }
+        let code = statement(s, writes)?
+        out.push(code)
+        out.push("\n")
+        if s.ends_with("{") { depth += 1 }
+    }
+    if depth != 0 { fail ShaderError { detail: "missing close brace" } }
+    out
+}

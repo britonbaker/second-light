@@ -1,0 +1,92 @@
+namespace projection
+
+// Clock 6 is the continuous twenty-second camera used by the square
+// master. Keep the short handheld camera (5) for close inspection.
+const FEATURE:u32=6
+const FEATURE_SECONDS:f32=20.0
+priv const PICKED_UP:f32=7.81
+priv const HOTEL_TIME:f32=12.365
+
+priv fn enterFeature(mut p:Player,pose:[f32]) {
+    p.freezeAt=p.time
+    p.worldTime=p.time
+    p.world=pose[7].to_u32()
+    p.noticed=p.world==4 && p.time>=NOTICE_AT
+    p.carried=true
+    // This rig has its own grip. Reuse the handheld slots for the time
+    // and weight of the transfer from the film aim to the pointer.
+    p.grip=[p.time,0.0,1.0]
+    if p.noticed {p.react=p.time-NOTICE_AT;p.watch=NOTICE}
+    for mark in [MAP_AT,SNOW_AT,TILE_AT] {
+        let elapsed=p.time-mark
+        if elapsed>= -0.108 && elapsed<0.55 {p.pressAge=elapsed}
+    }
+}
+priv fn handClock(mut p:Player,delta:f32) {
+    p.grip[1]=std.num.min(0.32,p.grip[1]+delta)
+    if p.world==6 {
+        p.worldTime=SNOW_AT+within(p.worldTime-SNOW_AT+delta,27.0)
+    } else {p.worldTime=within(p.worldTime+delta,27.0)}
+    if p.pressAge<0.55 {
+        let age=p.pressAge+delta
+        if p.pressAge<0.06 && age>=0.06 {advanceWorld(mut p)}
+        p.pressAge=age
+        if p.queued && age>=0.292 && !p.pause {
+            p.queued=false;p.pressAge=0.0;p.cue=5
+        }
+    }
+    if p.noticed {advanceEncounter(mut p,delta)}
+    if delta==0.0 {return}
+    if p.freezeAt<PICKED_UP {
+        // Come off the same resting spot even if the pointer arrived
+        // before the first sweep completed. Keep the lift at film speed.
+        let start=std.num.max(p.freezeAt,LIFT_AT)
+        p.freezeAt=std.num.min(PICKED_UP,start+delta)
+        return
+    }
+    // Hold the exact angle the player took over. After changing the
+    // slide, travel along the original dolly path to the new subject.
+    if p.carried && !p.noticed && (p.world!=5 || p.freezeAt>=9.0) {return}
+    if p.noticed && !p.carried && p.freezeAt<15.49 {
+        // Match the film's look up to the rear lane. End the move
+        // before the leading foot lands so every later pass has a
+        // perfectly fixed eye, including after three very fast taps.
+        p.freezeAt=std.num.min(15.49,p.freezeAt+1.12*delta)
+        return
+    }
+    let goal=if p.world==6 {HOTEL_TIME} else if p.world==4 {
+        if p.noticed {15.49f32} else {14.76f32}
+    } else if p.world==7 {9.95f32} else if p.carried {9.0f32} else {8.09f32}
+    if p.carried && p.noticed && p.freezeAt>=15.49 {return}
+    let distance=goal-p.freezeAt
+    if distance.abs()<0.00012 {p.freezeAt=goal;return}
+    let rate=if p.noticed {1.18f32} else {3.80f32}
+    let stepSize=std.num.min(rate*delta,distance.abs()*(1.0-(-5.20*delta).exp()))
+    p.freezeAt+=if distance>0.0 {stepSize} else {-stepSize}
+}
+priv fn playFeature(mut p:Player,mut pose:[f32],mut data:[f32],dt:f32,side:f32) {
+    let delta=if p.pause {0.0} else {dt}
+    if p.held {
+        handClock(mut p,delta)
+        let _=follow(mut pose,dt,p.point[0],p.point[1],p.point[2])
+    }
+    let t=if p.held {p.freezeAt} else {p.time}
+    tableCamera(mut data,mut pose,t,side,0.0,p)
+    if p.held && p.grip[2]>0.5 && !p.carried {
+        // Pure taps and keyboard selection keep the subject framed.
+        // A first drag starts on this exact ray, with zero stored velocity.
+        for j in 0..3u64 {
+            p.point[j]=pose[j];pose[16+j]=pose[j];pose[19+j]=0.0
+        }
+    }
+    if p.held && p.world==4 && !p.noticed && !p.pause && p.pressAge>=0.17 {
+        if p.freezeAt<14.63 {
+            if p.carried && seesPrint(data) {p.carried=false}
+            return
+        }
+        if seesPrint(data) {p.watch+=dt} else {p.watch=0.0}
+        if p.watch>=NOTICE {
+            p.noticed=true;p.react=0.0;p.watch=NOTICE;p.carried=false
+        }
+    }
+}

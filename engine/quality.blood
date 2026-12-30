@@ -1,0 +1,74 @@
+namespace projection
+// Quality state is owned by Blood. Only the physical dimensions, available
+// resources, display intervals and asynchronous GPU completions come in.
+priv fn choose(mut c:[f32],level:u32) {
+    let size:[u32;6]=[432,540,648,720,900,1080]
+    let maps:[u32;6]=[768,1024,1024,1024,1536,2048]
+    let seeds:[u32;6]=[3600,5400,6600,7800,7800,7800]
+    let k=std.num.min(5u32,level).to_u64()
+    c[32]=k.to_f32()
+    c[35]=size[k].to_f32()
+    c[36]=if k<=1 {1.0} else {4.0}
+    c[37]=maps[k].to_f32()
+    c[38]=seeds[k].to_f32()
+    c[40]=0.0;c[41]=0.0;c[42]=0.0;c[43]=0.0
+    c[44]=0.36
+    c[45]=0.0
+    // When the next step would change sample count, request it in the
+    // background. Neither fixed profiles nor low-end hardware pay this cost.
+    c[46]=if k==2 && c[34]>0.0 {1.0} else {0.0}
+    c[47]+=1.0
+}
+@export("projection_quality")
+pub fn configureApi(mut c:[f32],touch:u32,width:f32,cores:u32,gb:u32,lock:u32)->u32 {
+    configure(mut c,touch,width,cores,gb,lock)
+}
+priv fn configure(mut c:[f32],touch:u32,width:f32,cores:u32,gb:u32,lock:u32)->u32 {
+    if c.len()<96 {return 0}
+    let limited=(cores>0 && cores<=4) || (gb>0 && gb<=4)
+    let maximum=if limited {1u32} else if touch!=0 || width<560.0 {3u32} else {5u32}
+    c[2]=if touch!=0 {1.0} else {0.0}
+    c[33]=maximum.to_f32()
+    c[34]=if lock==0 {1.0} else {0.0}
+    choose(mut c,if lock==0 {maximum} else {std.num.min(lock-1,5u32)})
+    // Locked profiles render the complete reference weather field.
+    if lock!=0 {c[38]=7800.0}
+    1
+}
+
+// Require missed deadlines as well as GPU pressure. This avoids reducing
+// quality in an unfocused tab or on a screen refreshing at a low rate.
+// Slow and fast windows have deliberately different lengths.
+@export("projection_feedback")
+pub fn govern(mut c:[f32],dt:f32,ms:f32,pending:u32)->u32 {
+    feedback(mut c,dt,ms,pending)
+}
+priv fn feedback(mut c:[f32],dt:f32,ms:f32,pending:u32)->u32 {
+    if c.len()<96 {return 0}
+    c[48]=if pending<3 {1.0} else {0.0}
+    if c[34]==0.0 || dt<=0.0 || dt>0.20 || ms<=0.0 {return 1}
+    if c[44]>0.0 {c[44]-=dt;return 1}
+    let missed=pending>=3 || (dt>0.0205 && ms>=14.0) || ms>=34.0
+    let spare=ms<10.75 && pending<=1 && dt<0.0195
+    c[40]+=dt
+    c[41]+=1.0
+    if missed {c[42]+=1.0}
+    if spare {c[43]+=1.0}
+    if c[40]<0.70 || c[41]<6.0 {return 1}
+    let level=c[32].to_u32()
+    let slow=c[42]>0.23*c[41]
+    let stable=c[43]>=0.90*c[41]
+    if slow && level>0 {
+        choose(mut c,level-1)
+        c[44]=0.85
+        return 2
+    }
+    if stable {c[45]+=c[40]} else {c[45]=0.0}
+    if c[45]>=3.45 && c[32]<c[33] {
+        choose(mut c,level+1)
+        c[44]=1.4
+        return 2
+    }
+    c[40]=0.0;c[41]=0.0;c[42]=0.0;c[43]=0.0
+    1
+}

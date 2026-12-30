@@ -1,0 +1,129 @@
+namespace bake
+
+fn collar(mut m:Mesh,z:f64,r:f64,width:f64,s:Paint) {
+    ring(mut m,[0.0,0.0,z],r,width,8,64,false,s)
+}
+// Turn a measured, rounded profile about the optical axis. Stations are
+// [distance behind the lens, outer radius] in millimetres. At each station
+// bisect the two unit tangents, so that short fillets survive long straights.
+fn turned(mut m:Mesh,profile:[[f64;2]],paint:Paint) {
+    let first=count(m)
+    let end=profile.len()
+    for j in 0..end {
+        let s=profile[j]
+        let a=profile[if j==0 {0} else {j-1}]
+        let b=profile[if j+1==end {j} else {j+1}]
+        let f=norm([s[0]-a[0],s[1]-a[1],0.0])
+        let g=norm([b[0]-s[0],b[1]-s[1],0.0])
+        let slope=norm(vadd(f,g))
+        for k in 0..97u64 {
+            let u=k.to_f64()/96.0
+            let x=(TAU*u).cos();let y=(TAU*u).sin()
+            let p=[x*s[1]*0.001,y*s[1]*0.001,s[0]*0.001-0.14]
+            vertex(mut m,p,[x*slope[0],y*slope[0],-slope[1]],u,0.12+s[0]/373.0,paint)
+            if k<96 && j+1<end {
+                let index=first+(j*97+k).to_u32()
+                quad(mut m,index,index+1,index+98,index+97)
+            }
+        }
+    }
+}
+// Turn a switch about its radial axis. The button faces the thumb, at
+// (-0.6, 0.8, 0). Use the same unit axis for its press in the vertex shader.
+// Stations measure height above the tube axis and radius in millimetres.
+fn thumbTurn(mut m:Mesh,profile:[[f64;2]],paint:Paint) {
+    let first=count(m)
+    let up:[f64;3]=[-0.6,0.8,0.0]
+    let tangent:[f64;3]=[0.8,0.6,0.0]
+    let origin:[f64;3]=[0.0,0.0,-0.010]
+    for j in 0..profile.len() {
+        let s=profile[j]
+        let a=profile[if j==0 {0} else {j-1}]
+        let b=profile[if j+1==profile.len() {j} else {j+1}]
+        let d=norm(vadd(norm([s[0]-a[0],s[1]-a[1],0.0]),norm([b[0]-s[0],b[1]-s[1],0.0])))
+        for k in 0..65u64 {
+            let u=k.to_f64()/64.0
+            let dir=shifted(mul(tangent,(TAU*u).cos()),FRONT,-(TAU*u).sin())
+            let p=shifted(shifted(origin,up,s[0]*0.001),dir,s[1]*0.001)
+            let n=shifted(mul(dir,d[0]),up,-d[1])
+            vertex(mut m,p,n,u,0.16+s[0]*0.005,paint)
+            if k<64 && j+1<profile.len() {
+                let i=first+(j*65+k).to_u32()
+                if s[1]>0.0 {tri(mut m,i,i+1,i+65)}
+                if b[1]>0.0 {tri(mut m,i+1,i+66,i+65)}
+            }
+        }
+    }
+}
+fn torch(mut m:Mesh) {
+    let shell=coat(4.0,1.0,0x171819,0.32,0.47,0.58)
+    let tube=coat(4.0,1.0,0x131415,0.36,0.45,0.54)
+    let boot=coat(4.0,1.0,0x101011,0.045,0.70,0.28)
+    let grip=coat(4.0,1.0,0x181819,0.044,0.65,0.36)
+    let gasket=coat(4.0,1.0,0x080809,0.02,0.76,0.15)
+    let bezel=coat(4.0,1.0,0x121314,0.46,0.38,0.41)
+    let edge=coat(4.0,1.0,0x202021,0.48,0.45,0.4)
+    let reflector=coat(4.0,1.0,0xb5b5b5,0.91,0.22,0.49)
+    // Rolled bezel, pressure seal and glass. The emitting plane is z=-140 mm.
+    turned(mut m,[[0.1,47.8],[0.0,51.1],[0.5,52.9],[2.1,54.2],[4.3,54.7],[10.8,54.7],[12.3,54.1],[12.8,53.0],[12.9,50.7]],bezel)
+    collar(mut m,-0.1382,0.0536,0.00096,edge)
+    collar(mut m,-0.1297,0.0547,0.00035,edge)
+    turned(mut m,[[11.1,51.7],[12.6,53.6],[15.2,53.6],[16.1,52.2],[16.6,50.0]],gasket)
+    drum(mut m,[0.0,0.0,-0.1387],0.0495,0.0495,0.002,96,1,reflector)
+    collar(mut m,-0.139,0.0468,0.001,boot)
+    ellipsoid(mut m,[0.0,0.0,-0.1397],[0.036,0.036,0.002],36,10,coat(6.0,1.0,0xfff9ee,0.1,0.19,0.0))
+    // Spun reflector housing. The tangent rolls continuously into the neck.
+    turned(mut m,[[14.0,50.6],[15.2,52.1],[16.5,52.9],[18.3,53.1],[31.0,52.8],[34.0,52.5],[39.0,51.5],[44.0,49.7],[50.0,46.9],[62.0,39.1],[69.0,35.2],[73.0,33.8],[78.0,33.2],[83.0,33.0],[84.0,31.7]],shell)
+    collar(mut m,-0.1158,0.0529,0.00126,bezel)
+    collar(mut m,-0.1104,0.0526,0.00126,bezel)
+    collar(mut m,-0.105,0.05175,0.00126,bezel)
+    collar(mut m,-0.0611,0.03298,0.0011,gasket)
+    turned(mut m,[[79.5,32.0],[81.0,34.8],[83.0,35.0],[89.0,35.0],[90.6,34.6],[91.3,33.2],[91.4,31.2]],bezel)
+    collar(mut m,-0.0567,0.03499,0.00046,edge)
+    collar(mut m,-0.051,0.0349,0.00041,edge)
+    // Plain barrel and rubber switch. The seat intersects the curved tube
+    // below its shoulders. A dark annular gap separates the moving cap.
+    turned(mut m,[[89.0,31.7],[91.0,32.5],[95.0,32.7],[197.0,32.7],[200.0,32.3],[201.0,31.0]],tube)
+    collar(mut m,-0.046,0.0324,0.00145,boot)
+    thumbTurn(mut m,[[25.0,18.8],[30.8,18.8],[33.3,18.6],[34.4,18.2],[35.1,17.3],[35.3,16.6],[35.3,15.4],[35.1,15.0],[34.7,14.8],[33.0,14.8],[33.0,0.0]],gasket)
+    thumbTurn(mut m,[[34.4,18.22],[35.3,17.7],[35.9,17.0],[36.0,16.2],[35.9,15.3],[35.6,14.9],[35.2,14.7],[34.7,14.7]],bezel)
+    let button=coat(7.0,1.0,0xca1119,0.018,0.58,0.18)
+    thumbTurn(mut m,[[32.5,13.9],[36.5,13.9],[37.7,13.75],[38.6,13.4],[39.25,12.75],[39.6,11.8],[39.65,10.9],[39.52,10.6],[39.48,10.3],[39.60,9.9],[39.78,9.6],[40.18,6.2],[40.4,3.0],[40.44,0.0]],button)
+    collar(mut m,0.057,0.0326,0.00058,edge)
+    // A long fluted rubber boot keeps the grip going beyond the edge of
+    // the close-up. Fillets catch the light as the wrist rotates.
+    turned(mut m,[[198.0,32.0],[200.0,33.5],[204.0,34.1],[209.0,33.6],[212.0,32.2],[289.0,32.2],[292.0,33.4],[298.0,33.8],[300.0,32.3]],boot)
+    for k in 0..30u64 {
+        let a=k.to_f64()*TAU/30.0
+        let p=[a.sin()*0.0318,a.cos()*0.0318,0.110]
+        oriented(mut m,p,[0.0043,0.003,0.077],grip,FRONT,-a)
+    }
+    collar(mut m,0.065,0.0339,0.00078,grip)
+    collar(mut m,0.154,0.0334,0.00077,grip)
+    drum(mut m,[0.0,0.0,0.164],0.0328,0.0328,0.010,80,1,shell)
+    collar(mut m,0.161,0.0325,0.00087,bezel)
+    collar(mut m,0.168,0.03177,0.0014,boot)
+    drum(mut m,[0.0,0.0,0.169],0.022,0.022,0.001,64,1,boot)
+    cord(mut m,coat(5.0,1.0,0x121213,0.045,0.70,0.28))
+}
+
+fn footprint(i:u64)->[f64;5] {
+    if i==0 {return [-2.145,-0.486,1.0,1.0,1.0]}
+    if i==1 {return [-2.081,-2.933,0.965,0.815,0.95]}
+    if i==2 {return [0.156,-1.593,0.552,0.552,0.552]}
+    if i==3 {return [-0.766,-0.202,0.565,0.565,0.565]}
+    [0.965,-0.061,0.557,0.557,0.557]
+}
+fn shared(mut m:Mesh) {
+    for i in 0..5u64 {
+        let a=footprint(i)
+        rounded(mut m,[a[0],a[3]/2.0,a[1]],[a[2],a[3],a[4]],4,0.004,coat(1.0,0.0,0x949ba6,1.0,i.to_f64(),a[3]))
+    }
+    rounded(mut m,[-0.028,0.102,0.151],[0.204,0.204,0.204],2,0.002,coat(1.0,0.0,0x949ba6,1.0,5.0,0.204))
+    rounded(mut m,[0.966,0.135,0.92],[0.517,0.27,0.515],2,0.003,coat(1.0,0.0,0x949ba6,1.0,6.0,0.27))
+    ring(mut m,ORIGIN,0.409,0.082,44,128,false,coat(2.0,7.0,0xb0b2b1,1.0,0.0,0.0))
+    m.casters=m.i.len().to_u32()
+    card(mut m,ORIGIN,[32.0,0.0,0.0],[0.0,0.0,-32.0],coat(0.0,0.0,0x595c60,1.0,0.0,0.0))
+    torch(mut m)
+    m.common=m.i.len().to_u32()
+}

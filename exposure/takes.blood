@@ -1,0 +1,52 @@
+namespace exposure
+
+// The camera and native tests share the same exposure plan.
+// 0 wide, 1 tall, 2 pickup, 3 silent reference and 4 district close-up.
+@export("take_field")
+pub fn takeField(id:u32,field:u32)->u32 {
+    if id>4 || field>=5 {return 0}
+    let profile=[[1280u32,720,480,11,21],[640,1280,480,11,21],[1024,1024,480,13,21],
+        [1024,1024,160,12,1],[1024,1024,192,14,21]]
+    profile[id.to_u64()][field.to_u64()]
+}
+@export("take_samples")
+pub fn takeSamples(id:u32,index:u32)->u32 {
+    if index>=takeField(id,2) {return 0}
+    if id==4 {return 21}
+    squareSamples(index)
+}
+@export("take_time")
+pub fn takeTime(id:u32,index:u32,j:u32)->f64 {
+    if id==4 {
+        let f=(j.to_f64()-10.0)/21.0
+        return (index.to_f64()+0.5+0.50*f)/24.0
+    }
+    squareTime(index,j)
+}
+@export("take_offset")
+pub fn takeOffset(id:u32,index:u32,j:u32)->f64 {
+    if id==4 {return 0.0}
+    squareActor(index,j)
+}
+
+test "Capture profile timing agrees with the 24 fps district, opening and full cut" {
+    for id in 0..5u32 {
+        let n=takeField(id,2)
+        assert n>0 && takeSamples(id,n)==0
+        for k in 0..n {
+            let m=takeSamples(id,k)
+            assert m>0 && m<=takeField(id,4)
+            let first=takeTime(id,k,0);let last=takeTime(id,k,m-1)
+            if id==4 {
+                assert m==21 && first>0.0 && last<8.0 && last>first
+                assert (first+last-(2.0*k.to_f64()+1.0)/24.0).abs()<1.0e-9
+            }
+            if id<2 {
+                assert n==480 && m==takeSamples(2,k)
+                assert first==takeTime(2,k,0) && last==takeTime(2,k,m-1)
+                assert takeOffset(id,k,0)==takeOffset(2,k,0)
+            }
+            if id==3 {assert m==1 && first==takeTime(2,k,0)}
+        }
+    }
+}

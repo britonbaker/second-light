@@ -1,0 +1,121 @@
+namespace projection
+
+// WebAssembly exports are flat slices. The Player state and all interaction
+// rules stay in Blood. A new event consumes the last sound cue only once.
+@export("projection_step")
+pub fn seek(mut saved:[f32],mut pose:[f32],mut data:[f32],cmd:u32,a:f32,b:f32,dt:f32,side:f32)->u32 {
+    step(mut saved,mut pose,mut data,cmd,a,b,dt,side)
+}
+priv fn step(mut saved:[f32],mut pose:[f32],mut data:[f32],cmd:u32,a:f32,b:f32,dt:f32,side:f32)->u32 {
+    if saved.len()<32 || pose.len()<24 || data.len()<416 || side<1.0 {return 0}
+    let p=if cmd==1 {player(a.to_u32(),1)} else {readPlayer(saved)}
+    p.cue=0
+    if cmd==1 {
+        for i in 0..24u64 {pose[i]=0.0}
+        p.ambient=b>0.0
+    } else if cmd>=2 && cmd<=5 {
+        pointer(mut p,mut pose,data,(cmd-2).to_u64(),a,b,side)
+    } else if cmd==14 {
+        district(mut data,a,side)
+        cityExposure(mut data,a)
+        return 1
+    } else if cmd==12 || cmd==13 {
+        tabletop(mut data,a,side,b)
+        if cmd==13 && data[60]==2.0 {cityExposure(mut data,a)}
+        return 1
+    } else if cmd==6 || cmd==11 {
+        if !p.held {p.time=a}
+    } else if cmd==7 {
+        let code=a.to_u64()
+        if p.layer>=4 && code==70 {takeAim(mut p,mut pose)}
+        if code==9 {clickSelector(mut p,mut pose)}
+        if code==67 {
+            // Take the real handheld pose over the hotel. The active player
+            // keeps its orbit, detent, audio and animation logic from here.
+            if p.layer==FEATURE {
+                replay(mut p,FEATURE)
+                p.time=HOTEL_TIME
+                tableCamera(mut data,mut pose,p.time,side,0.0,p)
+            } else {
+                replay(mut p,5)
+                p.time=4.71
+                projectionCut(mut pose,p.time,5)
+            }
+            takeAim(mut p,mut pose)
+        }
+        key(mut p,code)
+    } else if cmd==8 {
+        p.aiming=false;p.turning=false;p.tap=false
+    } else if cmd==10 {
+        // A slow initial press should keep the lit grid under the finger.
+        takeAim(mut p,mut pose)
+    } else if cmd==9 && !p.held && !p.pause {
+        // Web Audio advances in blocks. Sample the camera at each display
+        // refresh and steer it toward the mix without repeating a pose when
+        // two high-refresh frames share the same audio block.
+        let len=filmSeconds(p.layer)
+        let t=p.time+dt
+        let lag=a-t
+        if lag>0.5*len {lag-=len}
+        if lag< -0.5*len {lag+=len}
+        if lag.abs()>0.085 {t=a}
+        else {t+=lag*(1.0-(-3.0*dt).exp())}
+        if t<0.0 {t+=len}
+        p.time=t
+    }
+    sampleView(mut p,mut pose,mut data,if cmd==9 {0.0} else {dt},side)
+    // Recorder seeks use a second time for Wide, in seconds relative to
+    // the camera sample. Normal play and all control events use one clock.
+    if !p.held && cmd==11 {
+        if p.layer==FEATURE && data[60]==2.0 {cityDither(mut data,a,side*data[103].sqrt(),side/data[103].sqrt())}
+        if data[60]==4.0 && b!=0.0 {
+            let age=data[87]-STARTLE+b
+            blockCrossing(mut data,age)
+        }
+    }
+    writePlayer(mut saved,p)
+    1
+}
+
+@export("projection_draw")
+pub fn webDrawApi(mut drops:[f32],mut state:[u32],data:[f32],seeds:u32,records:[f32])->u32 {
+    webDraw(mut drops,mut state,data,seeds,records)
+}
+priv fn webDraw(mut drops:[f32],mut state:[u32],data:[f32],seeds:u32,records:[f32])->u32 {
+    if drops.len()<8400*8 || state.len()<176 || records.len()<124800 || data.len()<416 {return 0}
+    state[49]=if shadowChanged(mut state,data) {1} else {0}
+    state[50]=0
+    state[87]=if state[85]!=0 && crossing(data) {1} else {0}
+    if data[55]>0.0 && data[60]==2.0 && data[63]==1.0 {snowRanges(mut state,data)}
+    let count=weather(mut drops,data,seeds,records)
+    renderPlan(mut state,data,count)
+    count
+}
+
+@export("projection_sound")
+pub fn webSoundApi(mut audio:[f32],mut work:[f32],kind:u32)->u32 {
+    webSound(mut audio,mut work,kind)
+}
+priv fn webSound(mut audio:[f32],mut work:[f32],kind:u32)->u32 {
+    if kind>=TRACK_COUNT || work.len()<audio.len() || audio.len()<16384 {return 91}
+    for i in 0..audio.len() {audio[i]=0.0}
+    if kind<4 {
+        if kind%2==0 {
+            let code=featureMix(mut audio,mut work,kind==2)
+            if code==0 && kind==2 {stitchRooms(mut work)}
+            return code.to_u32()
+        }
+        if audio.len()!=filmFrames(5)*3200 {return 92}
+        return traceMix(mut audio,CITY_HOLD,kind>=2,mut work).to_u32()
+    }
+    if kind>=8 {
+        if audio.len()!=FOOT_FRAMES*FOOT_TAKES*2 {return 94}
+        for i in 0..FOOT_TAKES {
+            footsteps(mut audio,i.to_f32()*FOOT_SECONDS,kind==9,i.to_u32())
+        }
+        return finishRoom(mut audio,mut work).to_u32()
+    }
+    if audio.len()!=PAD_FRAMES*2 {return 93}
+    thumb(mut audio,PAD_LEAD,(kind-4).to_u64())
+    finishRoom(mut audio,mut work).to_u32()
+}

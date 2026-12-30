@@ -1,0 +1,8 @@
+Package {
+    name: "second-light-web-packager"
+    src: "."
+    entry: "webship.main"
+    deps: [Dep {name:"lz4",source:.Blood},Dep {name:"zip",source:.Blood}]
+    caps: [.Fs,.Env,.Stdio]
+    test_caps: []
+}

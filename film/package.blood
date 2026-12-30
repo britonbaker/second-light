@@ -1,0 +1,8 @@
+Package {
+  name: "second-light-wide"
+  src: "."
+  entry: "projection.main"
+  deps: []
+  caps: [.Scheduler, .Fs, .Env, .Stdio, .Net, .Random, .Clock, .Process]
+  test_caps: []
+}

@@ -1,0 +1,99 @@
+namespace shade
+
+// A deliberately small backend for the type-checked shader functions.
+// Lower the arithmetic intrinsics before joining calls. Never read a WGSL
+// input or copy a shader body at build time.
+@derive(Show)
+struct ShaderError { detail: str }
+
+fn is_alpha(c: u8) -> bool {
+    (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+}
+fn is_digit(c: u8) -> bool { c >= 48 && c <= 57 }
+fn is_word(c: u8) -> bool { is_alpha(c) || is_digit(c) }
+fn skip_space(s: str, mut i: u64) {
+    while i < s.len() && (s.byte(i) == 32 || s.byte(i) == 9) { i += 1 }
+}
+
+fn emit_call(name: str, args: Vec<str>) -> str fails { ShaderError } {
+    if name == "exposureValue" { return "response[${args[0]}]" }
+    if name == "frame_word" { return "raw[${args[0]}]" }
+    if name == "three_words" { return "vec3u(${args[0]}, ${args[1]}, ${args[2]})" }
+    let op = operation(name)
+    if op == "index" { return "(${args[0]})[${args[1]}]" }
+    if op.starts_with(".") { return "(${args[0]})$op" }
+    if op == "neg" { return "(-(${args[0]}))" }
+    if op == "+" || op == "-" || op == "*" || op == "/" || op == "<" || op == ">" {
+        return "((${args[0]}) $op (${args[1]}))"
+    }
+    if op == "sample" {
+        let tex = args[0]
+        let filter = if tex == "src" || tex == "near_glow" || tex == "far_glow" { "filter_image" } else { "regular" }
+        return "textureSampleLevel($tex, $filter, ${args[1]}, ${args[2]})"
+    }
+    if op == "depth" {
+        return "textureSampleCompareLevel(${args[0]}, compare, ${args[1]}, ${args[2]})"
+    }
+    if op == "killed" { fail ShaderError { detail: "killed() must be returned directly" } }
+    let values = std.text.join(args, ", ")
+    "$op($values)"
+}
+
+// Stop at the next comma or close parenthesis at this nesting level. Source
+// scalar arithmetic retains its explicit grouping and its evaluation order.
+fn expression(s: str, mut i: u64) -> str fails { ShaderError } {
+    let out: str = ""
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == 41 || c == 44 { break }
+        if c == 40 {
+            i += 1
+            let inner = expression(s, mut i)?
+            if i >= s.len() || s.byte(i) != 41 { fail ShaderError { detail: "unbalanced group in $s" } }
+            i += 1
+            out.push("($inner)")
+        } else if is_alpha(c) {
+            let start = i
+            while i < s.len() && is_word(s.byte(i)) { i += 1 }
+            let name: str = s[start..i].clone()
+            if name == "g" && i < s.len() && s.byte(i) == 46 {
+                // The explicit CPU frame parameter becomes GPU bind groups.
+                i += 1
+            } else if i < s.len() && s.byte(i) == 40 {
+                i += 1
+                let args: Vec<str> = Vec.new()
+                skip_space(s, mut i)
+                while i < s.len() && s.byte(i) != 41 {
+                    let arg = expression(s, mut i)?
+                    if arg != "g" { args.push(arg) }
+                    if i < s.len() && s.byte(i) == 44 { i += 1; skip_space(s, mut i) }
+                }
+                if i >= s.len() { fail ShaderError { detail: "unclosed call to $name" } }
+                i += 1
+                let call = emit_call(name, args)?
+                out.push(call)
+            } else {
+                out.push(name)
+            }
+        } else if is_digit(c) {
+            let start = i
+            while i < s.len() && (is_word(s.byte(i)) || s.byte(i) == 46) { i += 1 }
+            let num: str = s[start..i].clone()
+            out.push(num.replace("u32", "u").replace("i32", "").replace("f32", "f"))
+        } else {
+            if c >= 128 || c == 34 || c == 59 || c == 123 || c == 125 {
+                fail ShaderError { detail: "unsupported shader expression $s" }
+            }
+            out.push_byte(c)
+            i += 1
+        }
+    }
+    out.trim()
+}
+
+fn expr(s: str) -> str fails { ShaderError } {
+    let i: u64 = 0
+    let result = expression(s, mut i)?
+    if i != s.len() || result.len() == 0 { fail ShaderError { detail: "bad expression $s" } }
+    result
+}

@@ -1,0 +1,288 @@
+namespace projection
+
+// Holding an aim fixes the lens while traffic and weather continue.
+struct Player {
+    time:f32, layer:u32, sky:u32, off:bool, pause:bool,
+    orbit:f32, tilt:f32, turning:bool, aiming:bool, held:bool,
+    muted:bool,ambient:bool,freezeAt:f32,watch:f32,react:f32,noticed:bool,cue:u32,
+    tap:bool,queued:bool,world:u32,pressAge:f32,carried:bool,worldTime:f32,
+    x:f32, y:f32, point:[f32;3], grip:[f32;3], route:u32
+}
+fn player(layer:u32,sky:u32)->Player {
+    Player {time:0.0,layer:layer,sky:sky,off:false,pause:false,
+        orbit:0.0,tilt:0.0,turning:false,aiming:false,held:false,
+        muted:false,ambient:false,freezeAt:0.0,watch:0.0,react:0.0,noticed:false,cue:0,
+        tap:false,queued:false,world:5,pressAge:1.0,carried:false,worldTime:0.0,
+        x:0.0,y:0.0,point:[0.0;3],grip:[0.0;3],route:0}
+}
+// After the two introductory runs, only a held view can stay in the room.
+// Carry a 24-bit sequence index in the last player slot, exactly representable
+// as f32. Shuffle the two entry sides in pairs so a quiet stretch
+// cannot be followed by a long string of runs from the same side.
+priv const NOTICE:f32=0.24
+priv const SETTLED:f32=8.86-STARTLE
+priv const MIN_INTERVAL:f32=5.0
+priv fn nextRoute(route:u32)->u32 {(route+1)&16777215}
+priv fn newEncounter(route:u32)->u32 {(route+2)&16777214}
+priv fn fromRight(route:u32)->bool {
+    let rightFirst=dice((route>>1)^0x355cc201)>=0.5
+    if route&1==0 {rightFirst} else {!rightFirst}
+}
+priv fn interval(route:u32)->f32 {MIN_INTERVAL+7.0*dice(route^0x49a71c3d)}
+priv fn runTime(react:f32,route:u32)->f32 {
+    if react<RETURN_AFTER+MIN_INTERVAL {return react}
+    let age=react-RETURN_AFTER-interval(route)
+    if age<0.0 {return react}
+    if fromRight(route) {RETURN_AFTER+age} else {age}
+}
+priv fn advanceEncounter(mut p:Player,dt:f32) {
+    p.react+=dt
+    // Rebase only after both the step tail and the ink have settled. Keep
+    // fractional frame time so the schedule stays stable in long sessions.
+    if p.react>=SETTLED+MIN_INTERVAL {
+        let span=interval(p.route)
+        if p.react>=SETTLED+span {
+            p.react-=span
+            p.route=nextRoute(p.route)
+        }
+    }
+}
+fn key(mut p:Player,code:u64) {
+    if code==70 {
+        p.queued=false
+        p.off= !p.off
+        if p.layer>=4 {p.cue=if p.off {2} else {1}}
+    }
+    if code==77 {p.muted= !p.muted}
+    if code==65 && p.layer>=4 {p.ambient= !p.ambient;p.cue=6}
+    if code==32 {p.pause= !p.pause}
+    if code==87 {
+        if p.layer>=4 {replay(mut p,0)}
+        else {p.sky=(p.sky+1)%3}
+    }
+    if code>=49 && code<=51 {
+        if p.layer>=4 {replay(mut p,0)}
+        p.layer=(code-48).to_u32()
+        p.off=false
+    }
+    if code==82 || code==27 || code==52 || code==53 || code==54 {
+        let cut=if code==52 {FEATURE} else if code==54 {5u32} else if code!=53 && p.layer>=4 {p.layer} else {0u32}
+        replay(mut p,cut)
+    }
+}
+fn replay(mut p:Player,cut:u32) {
+    let sky=p.sky;let mute=p.muted;let air=p.ambient;let route=newEncounter(p.route)
+    p=player(cut,sky);p.muted=mute;p.ambient=air;p.cue=4;p.route=route
+}
+fn takeAim(mut p:Player,mut pose:[f32]) {
+    if p.held {return}
+    p.held=true
+    for i in 0..3u64 {
+        p.grip[i]=pose[3+i];p.point[i]=pose[i]
+        pose[16+i]=pose[i];pose[19+i]=0.0
+    }
+    if p.layer==FEATURE {enterFeature(mut p,pose);return}
+    if p.layer<4 {p.layer=pose[7].to_u32()}
+    if p.layer>=4 {
+        p.freezeAt=p.time
+        p.world=pose[7].to_u32()
+        p.worldTime=pose[8]*9.0/motion.TAU
+        let local=p.time-lead(p.layer)
+        p.noticed=p.world==4 && local>=STARTLE && local<RELEASE
+        p.carried=p.noticed
+        if p.noticed {p.react=local-STARTLE;p.watch=NOTICE}
+        p.off=pose[6]<0.5
+    }
+}
+// A tap changes the projected layer. A drag keeps the existing layer
+// and moves the spot. Neither resets the camera or teleports the aim.
+fn advanceWorld(mut p:Player) {
+    if p.world==5 {p.world=7}
+    else if p.world==7 && (p.layer==5 || p.layer==FEATURE) {p.world=6}
+    else if p.world==4 {p.world=5;p.route=newEncounter(p.route)}
+    else {p.world=4}
+    // Keep the current eye height through the blackout. Ease out as
+    // the next slide comes on, even when changing layers mid-run.
+    if p.world==4 {p.watch=0.0}
+    if p.layer==FEATURE && p.world==6 {p.worldTime=SNOW_AT+0.34}
+    if p.world!=6 && p.layer!=FEATURE {p.worldTime=within(p.worldTime,9.0)}
+    p.noticed=false;p.carried=false;p.react=0.0
+}
+fn clickSelector(mut p:Player,mut pose:[f32]) {
+    if p.layer<4 {return}
+    takeAim(mut p,mut pose)
+    if p.pause {
+        // Finish a pending change if pause caught the dark part of a press.
+        if p.pressAge<0.056 {advanceWorld(mut p)}
+        p.queued=false;p.pressAge=1.0;p.cue=0
+        if p.off {p.off=false} else {advanceWorld(mut p)}
+        return
+    }
+    if p.off {p.off=false;p.cue=1;return}
+    // Keep one rapid second tap. Finish the detent and let the intermediate
+    // layer light up for several frames before starting another press.
+    if p.pressAge<0.292 {p.queued=true;return}
+    p.pressAge=0.0;p.cue=5
+}
+fn sampleView(mut p:Player,mut pose:[f32],mut data:[f32],dt:f32,side:f32) {
+    if !p.pause {
+        p.time+=dt
+        if p.time>=filmSeconds(p.layer) {p.time-=filmSeconds(p.layer)}
+    }
+    if p.layer==FEATURE {playFeature(mut p,mut pose,mut data,dt,side);return}
+    let search=p.layer>=4 && p.held
+    let _=frame(mut pose,if search {p.freezeAt} else {p.time},p.layer)
+    if p.held {
+        let _=follow(mut pose,dt,p.point[0],p.point[1],p.point[2])
+        for i in 0..3u64 {pose[i]=pose[16+i];pose[i+3]=p.grip[i]}
+        pose[6]=1.0
+        if search {
+            let delta=if p.pause {0.0} else {dt}
+            p.worldTime+=delta
+            // Give every lane a full offstage turnaround. The snow clock
+            // is periodic every nine seconds and can run for three cycles.
+            if p.worldTime>=9.0 {p.worldTime=within(p.worldTime,if p.world==6 {27.0} else {9.0})}
+            pose[8]=p.worldTime*motion.TAU/9.0
+            if p.pressAge<0.55 {
+                let age=p.pressAge+delta
+                if p.pressAge<0.056 && age>=0.056 {advanceWorld(mut p)}
+                p.pressAge=age
+                if p.queued && age>=0.292 && !p.pause {
+                    p.queued=false;p.pressAge=0.0;p.cue=5
+                }
+                pressLamp(mut pose,p.pressAge)
+            }
+            pose[7]=p.world.to_f32()
+            if p.noticed {
+                advanceEncounter(mut p,delta)
+                if p.react<1.42 && !p.carried {surprise(mut pose,p.react)}
+                if !p.carried || p.react>5.0 {p.watch=std.num.min(NOTICE+0.49,p.watch+delta)}
+            } else if p.world!=4 {
+                p.watch=std.num.max(0.0,p.watch-1.4*delta)
+            }
+            if p.watch>NOTICE {watchLane(mut pose,p.watch-NOTICE)}
+        }
+    }
+    if p.off {pose[6]=0.0}
+    let elapsed=if !search {pose[8]*9.0/motion.TAU-STARTLE} else if p.noticed {runTime(p.react,p.route)} else {-STARTLE}
+    let age=passAge(elapsed)
+    // Do not write the reflex into the spring or the saved grip. Taking
+    // control in mid-flinch must not bake the offset into the next frame.
+    if pose[7]==4.0 && !p.off && age>PASS_CENTRE+0.08 && age<1.80 {
+        let hand:[f32;24]=[0.0;24]
+        for i in 0..24u64 {hand[i]=pose[i]}
+        let seed=if search && p.react>=RETURN_AFTER+MIN_INTERVAL {p.route+1} else {0u32}
+        startledGrip(mut hand,age,heading(elapsed),seed)
+        let _=stage(mut data,hand,side,p.sky,p.orbit,p.tilt)
+    } else {
+        let _=stage(mut data,pose,side,p.sky,p.orbit,p.tilt)
+    }
+    // Keep the stain on its own clock. A later pass must never restart the drips.
+    if search {data[87]=if p.noticed {STARTLE+std.num.min(SETTLED,p.react)} else {0.0}}
+    blockCrossing(mut data,elapsed)
+    if search && p.world==4 && !p.noticed && !p.pause && p.pressAge>=0.17 {
+        if seesPrint(data) {p.watch+=dt} else {p.watch=0.0}
+        if p.watch>=NOTICE {p.noticed=true;p.react=0.0;p.watch=NOTICE}
+    }
+}
+fn pointer(mut p:Player,mut pose:[f32],data:[f32],op:u64,x:f32,y:f32,side:f32) {
+    if op==1 {
+        p.aiming=true;p.turning=false
+        if p.layer>=4 {p.tap=true;p.x=x;p.y=y;return}
+        takeAim(mut p,mut pose)
+    }
+    if op==2 {p.tap=false;p.turning=true;p.aiming=false;p.x=x;p.y=y}
+    if op==3 {
+        if p.tap && p.aiming {clickSelector(mut p,mut pose)}
+        p.tap=false;p.turning=false;p.aiming=false;return
+    }
+    if p.tap {
+        let dx=p.x-x;let dy=p.y-y
+        if dx*dx+dy*dy<16.0 {return}
+        p.tap=false
+        takeAim(mut p,mut pose)
+        if p.off {p.cue=1}
+    }
+    if p.aiming {
+        if p.layer==FEATURE {p.grip[2]=0.0}
+        let _=pick(mut p.point,data,2.0*x/side-1.0,1.0-2.0*y/side)
+        p.off=false
+    }
+    if p.turning {
+        p.orbit=std.num.clamp(p.orbit-(x-p.x)*2.75/side,-0.66,0.48)
+        p.tilt=std.num.clamp(p.tilt+(y-p.y)*2.75/side,-0.24,0.36)
+        p.x=x;p.y=y
+    }
+}
+
+
+fn readPlayer(s:[f32])->Player {
+    let p=player(5,1)
+    p.time=s[0]
+    p.layer=s[1].to_u32()
+    p.sky=s[2].to_u32()
+    p.off=s[3]!=0.0
+    p.pause=s[4]!=0.0
+    p.orbit=s[5]
+    p.tilt=s[6]
+    p.turning=s[7]!=0.0
+    p.aiming=s[8]!=0.0
+    p.held=s[9]!=0.0
+    p.muted=s[10]!=0.0
+    p.ambient=s[11]!=0.0
+    p.freezeAt=s[12]
+    p.watch=s[13]
+    p.react=s[14]
+    p.noticed=s[15]!=0.0
+    p.cue=s[16].to_u32()
+    p.tap=s[17]!=0.0
+    p.queued=s[18]!=0.0
+    p.world=s[19].to_u32()
+    p.pressAge=s[20]
+    p.carried=s[21]!=0.0
+    p.worldTime=s[22]
+    p.x=s[23]
+    p.y=s[24]
+    p.point[0]=s[25]
+    p.point[1]=s[26]
+    p.point[2]=s[27]
+    p.grip[0]=s[28]
+    p.grip[1]=s[29]
+    p.grip[2]=s[30]
+    p.route=s[31].to_u32()
+    p
+}
+fn writePlayer(mut s:[f32],p:Player) {
+    s[0]=p.time
+    s[1]=p.layer.to_f32()
+    s[2]=p.sky.to_f32()
+    s[3]=if p.off {1.0} else {0.0}
+    s[4]=if p.pause {1.0} else {0.0}
+    s[5]=p.orbit
+    s[6]=p.tilt
+    s[7]=if p.turning {1.0} else {0.0}
+    s[8]=if p.aiming {1.0} else {0.0}
+    s[9]=if p.held {1.0} else {0.0}
+    s[10]=if p.muted {1.0} else {0.0}
+    s[11]=if p.ambient {1.0} else {0.0}
+    s[12]=p.freezeAt
+    s[13]=p.watch
+    s[14]=p.react
+    s[15]=if p.noticed {1.0} else {0.0}
+    s[16]=p.cue.to_f32()
+    s[17]=if p.tap {1.0} else {0.0}
+    s[18]=if p.queued {1.0} else {0.0}
+    s[19]=p.world.to_f32()
+    s[20]=p.pressAge
+    s[21]=if p.carried {1.0} else {0.0}
+    s[22]=p.worldTime
+    s[23]=p.x
+    s[24]=p.y
+    s[25]=p.point[0]
+    s[26]=p.point[1]
+    s[27]=p.point[2]
+    s[28]=p.grip[0]
+    s[29]=p.grip[1]
+    s[30]=p.grip[2]
+    s[31]=p.route.to_f32()
+}

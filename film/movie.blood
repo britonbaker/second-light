@@ -1,0 +1,328 @@
+namespace projection
+
+// Fixed-format, front-indexed ISO BMFF. The encoder supplies elementary
+// packets only. Blood writes every box, sample time, offset and edit.
+// The 11, 13 and 20 second cuts fit the version-0 tables. Validate all 32-bit limits.
+const AVC:u32=1
+const PHOTO:u32=2
+const AAC:u32=3
+const LOSSLESS:u32=4
+const FILM_FRAMES:u64=330
+const MAX_FRAMES:u64=390
+const STUDY_FRAMES:u64=160
+const STORY_FRAMES:u64=480
+const CITY_FRAMES:u64=192
+fn cadence(t:Track)->u32 {if t.frames==CITY_FRAMES || t.frames==STUDY_FRAMES || t.frames==STORY_FRAMES {24} else {30}}
+fn samplesPerFrame(t:Track)->u64 {48000/cadence(t).to_u64()}
+fn frameTicks(t:Track)->u32 {90000/cadence(t)}
+struct Packet {
+    bytes:Vec<u8>
+    delta:u32
+    index:u32
+    key:bool
+}
+struct Track {
+    frames:u64
+    codec:u32
+    config:Vec<u8>
+    packets:Vec<Packet>
+    origin:u64
+    trim:u32
+}
+fn track(codec:u32)->Track {
+    Track {frames:FILM_FRAMES,codec:codec,config:Vec.new(),packets:Vec.with_capacity(612),origin:0,trim:0}
+}
+fn sample(mut t:Track,move bytes:Vec<u8>,delta:u32,index:u32,key:bool) {
+    t.packets.push(Packet {bytes:move bytes,delta:delta,index:index,key:key})
+}
+fn pictureTrack(t:Track)->bool {t.codec==AVC || t.codec==PHOTO}
+fn timebase(t:Track)->u32 {if pictureTrack(t) {90000} else {48000}}
+fn sampleTime(t:Track)->u64 {
+    let n=0u64
+    for p in t.packets {n+=p.delta.to_u64()}
+    n
+}
+fn byteCount(t:Track)->u64 {
+    let n=0u64
+    for p in t.packets {n+=p.bytes.len()}
+    n
+}
+fn validTrack(t:Track)->bool {
+    if t.packets.len()==0 || t.packets.len()>1024 || !t.packets[0].key {return false}
+    if t.codec==AVC {
+        if t.config.len()<11 || t.config[0]!=1 {return false}
+    } else if t.codec==LOSSLESS {
+        if t.config.len()!=42 || t.config[4]!=128 {return false}
+    } else if t.codec==AAC {
+        if t.config.len()!=2 || t.config[0]!=17 || t.config[1]!=144 {return false}
+    } else if t.codec!=PHOTO {return false}
+    if t.frames==0 || (t.frames!=STORY_FRAMES && t.frames>MAX_FRAMES) || (t.frames!=STUDY_FRAMES && t.frames%cadence(t).to_u64()!=0) {return false}
+    let seen:[u8;480]=[0;480]
+    for i in 0..t.packets.len() {
+        let p=t.packets[i]
+        if p.bytes.len()==0 || p.bytes.len()>16777215 || p.delta==0 {return false}
+        if pictureTrack(t) {
+            let j=p.index.to_u64()
+            if j>=t.frames || seen[j]!=0 || p.delta!=frameTicks(t) {return false}
+            if j*p.delta.to_u64()+t.trim.to_u64()<i*p.delta.to_u64() {return false}
+            seen[j]=1
+        }
+    }
+    if pictureTrack(t) {return t.packets.len()==t.frames && t.packets[0].index==0}
+    sampleTime(t)==t.frames*samplesPerFrame(t)+t.trim.to_u64()
+}
+fn fourCC(mut dst:Vec<u8>,s:str) {
+    for i in 0..4u64 {dst.push(s.byte(i))}
+}
+fn blank(mut dst:Vec<u8>,n:u64) {
+    for _ in 0..n {dst.push(0)}
+}
+fn block(mut dst:Vec<u8>,tag:str)->u64 {
+    let at=dst.len()
+    dst.push_u32_be(0)
+    fourCC(mut dst,tag)
+    at
+}
+fn fullBox(mut dst:Vec<u8>,tag:str,flags:u32)->u64 {
+    let at=block(mut dst,tag)
+    dst.push_u32_be(flags)
+    at
+}
+fn seal(mut dst:Vec<u8>,at:u64) {
+    let size=dst.len()-at
+    dst.put_u32_be(at,size.to_u32())
+}
+fn identityMatrix(mut b:Vec<u8>) {
+    for x in [65536u32,0,0,0,65536,0,0,0,1073741824] {b.push_u32_be(x)}
+}
+fn fileHeader(mut b:Vec<u8>,avc:bool) {
+    let ft=block(mut b,"ftyp")
+    fourCC(mut b,"isom");b.push_u32_be(512)
+    fourCC(mut b,"isom");fourCC(mut b,"iso2")
+    if avc {fourCC(mut b,"avc1")}
+    fourCC(mut b,"mp41")
+    seal(mut b,ft)
+}
+// A 90 kHz movie timebase makes 160/24 exact, including the track header.
+fn movieTicks(t:Track)->u32 {t.frames.to_u32()*frameTicks(t)}
+fn movieClock(mut b:Vec<u8>,duration:u32) {
+    let m=fullBox(mut b,"mvhd",0)
+    for x in [0u32,0,90000,duration,65536,0x1000000,0,0] {b.push_u32_be(x)}
+    identityMatrix(mut b)
+    blank(mut b,24);b.push_u32_be(3)
+    seal(mut b,m)
+}
+fn trackHeader(mut b:Vec<u8>,t:Track) {
+    let vid=pictureTrack(t)
+    let id=if vid {1u32} else {2u32}
+    let s=fullBox(mut b,"tkhd",3)
+    for x in [0u32,0,id,0,movieTicks(t),0,0,0] {b.push_u32_be(x)}
+    b.push_u32_be(if vid {0u32} else {0x1000000u32})
+    identityMatrix(mut b)
+    b.push_u32_be(if vid {FRAME_W.to_u32()<<16} else {0})
+    b.push_u32_be(if vid {FRAME_H.to_u32()<<16} else {0})
+    seal(mut b,s)
+    if t.trim!=0 {
+        let edits=block(mut b,"edts")
+        let e=fullBox(mut b,"elst",0)
+        for x in [1u32,movieTicks(t),t.trim,65536] {b.push_u32_be(x)}
+        seal(mut b,e);seal(mut b,edits)
+    }
+}
+fn mediaHeader(mut b:Vec<u8>,t:Track) {
+    let md=fullBox(mut b,"mdhd",0)
+    b.push_u64_be(0);b.push_u32_be(timebase(t));b.push_u32_be(sampleTime(t).to_u32())
+    b.push_u16_be(0x55c4);b.push_u16_be(0)
+    seal(mut b,md)
+    let hd=fullBox(mut b,"hdlr",0)
+    b.push_u32_be(0)
+    fourCC(mut b,if pictureTrack(t) {"vide"} else {"soun"})
+    blank(mut b,12)
+    for x in b"Second Light" {b.push(x)}
+    b.push(0);seal(mut b,hd)
+}
+fn dataReference(mut b:Vec<u8>,video:bool) {
+    if video {
+        let v=fullBox(mut b,"vmhd",1);b.push_u64_be(0);seal(mut b,v)
+    } else {
+        let s=fullBox(mut b,"smhd",0);b.push_u32_be(0);seal(mut b,s)
+    }
+    let d=block(mut b,"dinf")
+    let r=fullBox(mut b,"dref",0)
+    b.push_u32_be(1)
+    let u=fullBox(mut b,"url ",1)
+    seal(mut b,u);seal(mut b,r);seal(mut b,d)
+}
+// MPEG-4 ES descriptor. Each length here fits a single 7-bit length field.
+// JPEG uses registered object type 0x6c. AAC-LC carries AudioSpecificConfig.
+fn description(mut b:Vec<u8>,t:Track) {
+    let d=fullBox(mut b,"esds",0)
+    let audio=t.codec==AAC
+    let extra=if audio {4u8} else {0u8}
+    b.push(3);b.push(21+extra)
+    b.push_u16_be(if audio {2u16} else {1u16});b.push(0)
+    b.push(4);b.push(13+extra)
+    b.push(if audio {0x40u8} else {0x6cu8})
+    b.push(if audio {0x15u8} else {0x11u8})
+    let largest=0u64
+    for p in t.packets {largest=std.num.max(largest,p.bytes.len())}
+    b.push_u24_be(largest.to_u32())
+    let rate=(byteCount(t)*8*cadence(t).to_u64()/t.frames).to_u32()
+    b.push_u32_be(std.num.max(rate,if audio {((largest*8*48000+1023)/1024).to_u32()} else {(largest*8*cadence(t).to_u64()).to_u32()}))
+    b.push_u32_be(rate)
+    if audio {b.push(5);b.push(2);b.append_copy(t.config)}
+    b.push(6);b.push(1);b.push(2)
+    seal(mut b,d)
+}
+fn videoEntry(mut b:Vec<u8>,t:Track) {
+    let av=t.codec==AVC
+    let entry=block(mut b,if av {"avc1"} else {"mp4v"})
+    b.push_u64_be(1);blank(mut b,16)
+    b.push_u16_be(FRAME_W.to_u16());b.push_u16_be(FRAME_H.to_u16())
+    b.push_u32_be(0x480000);b.push_u32_be(0x480000);b.push_u32_be(0)
+    b.push_u16_be(1)
+    let name=if av {"Second Light AVC"} else {"Second Light Blood JPEG"}
+    b.push(name.len().to_u8())
+    for i in 0..name.len() {b.push(name.byte(i))}
+    blank(mut b,31-name.len())
+    b.push_u16_be(24);b.push_u16_be(65535)
+    if av {
+        let cfg=block(mut b,"avcC");b.append_copy(t.config);seal(mut b,cfg)
+    } else {description(mut b,t)}
+    let col=block(mut b,"colr")
+    fourCC(mut b,"nclx")
+    b.push_u16_be(1)
+    b.push_u16_be(if av {1u16} else {13u16})
+    b.push_u16_be(if av {1u16} else {6u16})
+    b.push(if av {0u8} else {128u8})
+    seal(mut b,col)
+    let aspect=block(mut b,"pasp");b.push_u32_be(1);b.push_u32_be(1);seal(mut b,aspect)
+    seal(mut b,entry)
+}
+fn audioEntry(mut b:Vec<u8>,t:Track) {
+    let a=t.codec==AAC
+    let entry=block(mut b,if a {"mp4a"} else {"fLaC"})
+    b.push_u64_be(1);b.push_u64_be(0)
+    b.push_u16_be(2);b.push_u16_be(if a {16u16} else {24u16})
+    b.push_u32_be(0);b.push_u32_be(48000<<16)
+    if a {description(mut b,t)}
+    else {
+        let f=block(mut b,"dfLa")
+        b.append_copy(t.config);seal(mut b,f)
+    }
+    seal(mut b,entry)
+}
+fn runs(mut b:Vec<u8>,t:Track,composition:bool) {
+    let table=fullBox(mut b,if composition {"ctts"} else {"stts"},0)
+    b.push_u32_be(0)
+    let count=0u32;let n=0u32;let prev=0u32
+    for i in 0..t.packets.len() {
+        let p=t.packets[i]
+        let value=if composition {t.trim+p.index*frameTicks(t)-i.to_u32()*frameTicks(t)} else {p.delta}
+        if n!=0 && value!=prev {
+            b.push_u32_be(n);b.push_u32_be(prev);count+=1;n=0
+        }
+        n+=1;prev=value
+    }
+    b.push_u32_be(n);b.push_u32_be(prev)
+    b.put_u32_be(table+12,count+1)
+    seal(mut b,table)
+}
+fn sampleTable(mut b:Vec<u8>,t:Track)->u64 {
+    let st=block(mut b,"stbl")
+    let desc=fullBox(mut b,"stsd",0)
+    b.push_u32_be(1)
+    if pictureTrack(t) {videoEntry(mut b,t)} else {audioEntry(mut b,t)}
+    seal(mut b,desc)
+    runs(mut b,t,false)
+    if t.codec==AVC {
+        if t.trim>0 {runs(mut b,t,true)}
+        let keys=fullBox(mut b,"stss",0)
+        b.push_u32_be(0)
+        let n=0u32
+        for i in 0..t.packets.len() {
+            if t.packets[i].key {b.push_u32_be(i.to_u32()+1);n+=1}
+        }
+        b.put_u32_be(keys+12,n)
+        seal(mut b,keys)
+    }
+    // One sample per chunk. Offset entries are filled once moov is closed.
+    let sc=fullBox(mut b,"stsc",0)
+    for _ in 0..4u64 {b.push_u32_be(1)}
+    seal(mut b,sc)
+    let z=fullBox(mut b,"stsz",0)
+    b.push_u32_be(0);b.push_u32_be(t.packets.len().to_u32())
+    for p in t.packets {b.push_u32_be(p.bytes.len().to_u32())}
+    seal(mut b,z)
+    let co=fullBox(mut b,"stco",0)
+    b.push_u32_be(t.packets.len().to_u32())
+    let pos=b.len()
+    blank(mut b,t.packets.len()*4)
+    seal(mut b,co);seal(mut b,st)
+    pos
+}
+fn containerTrack(mut b:Vec<u8>,t:Track)->u64 {
+    let tr=block(mut b,"trak")
+    trackHeader(mut b,t)
+    let md=block(mut b,"mdia")
+    mediaHeader(mut b,t)
+    let mi=block(mut b,"minf")
+    dataReference(mut b,pictureTrack(t))
+    let offsets=sampleTable(mut b,t)
+    seal(mut b,mi);seal(mut b,md);seal(mut b,tr)
+    offsets
+}
+struct Layout { header:Vec<u8>, order:Vec<u32> }
+fn noLayout()->Layout {Layout {header:Vec.new(),order:Vec.new()}}
+fn silentStudy(v:Track)->Layout {
+    if v.frames!=STUDY_FRAMES || !pictureTrack(v) || !validTrack(v) {return noLayout()}
+    let n=byteCount(v)
+    if n>0xff000000 {return noLayout()}
+    let b:Vec<u8>=Vec.with_capacity(16384)
+    let order:Vec<u32>=Vec.with_capacity(v.packets.len())
+    fileHeader(mut b,true)
+    let m=block(mut b,"moov")
+    movieClock(mut b,movieTicks(v))
+    let video=containerTrack(mut b,v)
+    seal(mut b,m)
+    b.push_u32_be((8+n).to_u32());fourCC(mut b,"mdat")
+    let offset=b.len()
+    for i in 0..v.packets.len() {
+        b.put_u32_be(video+4*i,offset.to_u32())
+        order.push(i.to_u32())
+        offset+=v.packets[i].bytes.len()
+    }
+    Layout {header:move b,order:move order}
+}
+fn arrange(v:Track,a:Track)->Layout {
+    if v.frames!=a.frames || !pictureTrack(v) || pictureTrack(a) || !validTrack(v) || !validTrack(a) {return noLayout()}
+    let n=byteCount(v)+byteCount(a)
+    if n>0xff000000 {return noLayout()}
+    let b:Vec<u8>=Vec.with_capacity(16384)
+    let order:Vec<u32>=Vec.with_capacity(v.packets.len()+a.packets.len())
+    fileHeader(mut b,v.codec==AVC)
+    let m=block(mut b,"moov")
+    movieClock(mut b,movieTicks(v))
+    let video=containerTrack(mut b,v)
+    let audio=containerTrack(mut b,a)
+    seal(mut b,m)
+    b.push_u32_be((8+n).to_u32());fourCC(mut b,"mdat")
+    let offset=b.len()
+    let i=0u64;let j=0u64;let ticks=0u64
+    while i<v.packets.len() || j<a.packets.len() {
+        if j==a.packets.len() || (i<v.packets.len() && i*samplesPerFrame(v)+a.trim.to_u64()<=ticks) {
+            b.put_u32_be(video+4*i,offset.to_u32())
+            order.push(i.to_u32())
+            offset+=v.packets[i].bytes.len()
+            i+=1
+        } else {
+            b.put_u32_be(audio+4*j,offset.to_u32())
+            order.push(j.to_u32()+65536)
+            offset+=a.packets[j].bytes.len()
+            ticks+=a.packets[j].delta.to_u64()
+            j+=1
+        }
+    }
+    if offset!=b.len()+n {return noLayout()}
+    Layout {header:move b,order:move order}
+}

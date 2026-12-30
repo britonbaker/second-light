@@ -1,0 +1,131 @@
+namespace shade
+
+test "The CPU shader references satisfy the material and transfer checks" {
+    assert check_kernels()==0
+}
+
+test "Grid coordinates on the tumbling cube stay on the material under rotation" {
+    let g=fixture()
+    g.u.eye.w= -1.0
+    let center=xyz4(g.u.box_center.items[3])
+    let local=v3(0.21,0.107,0.5)
+    let n=v3(0.0,0.0,1.0)
+    let uv=tumble(g,local,true)
+    assert distance3(local,tumble(g,uv,false))<0.00001
+    let a=registered_face(g,add3(center,tumble(g,local,false)),tumble(g,n,false),3)
+    for k in 0..240u32 {
+        g.u.box_center.items[4].w=k.to_f32()/24.0
+        let q=add3(center,tumble(g,local,false))
+        let current=registered_face(g,q,tumble(g,n,false),3)
+        assert distance2(current,a)<0.00001
+    }
+}
+
+test "The same switch masks all four direct sources and their reflected light" {
+    let g=fixture()
+    g.u.eye.w= -1.0
+    g.u.options.x=7.0
+    g.u.box_half.items[1].w=1.0
+    g.u.projector=g.u.lamp;g.u.slide_axis=g.u.axis
+    let n=v3(0.0,1.0,0.0)
+    let a=v3(-2.719,0.0,-3.52)
+    let b=v3(1.614,0.0,2.56)
+    let c=v3(0.0,0.0,0.42)
+    assert table_lamps(g,a,n,false).y>0.99 && table_lamps(g,b,n,false).z>0.99
+    assert table_lamps(g,c,n,false).x>0.99 && table_lamps(g,c,n,false).w>0.99
+    assert length3(bounce_sample(g,b,0.28))>0.12
+    g.u.lamp.w=0.0
+    for p in [a,b,c] {
+        assert coverage(table_lamps(g,p,n,false))==0.0
+        assert length3(bounce_sample(g,p,0.28))==0.0
+    }
+}
+
+test "Crossing beams add in linear light and can shadow each other independently" {
+    let g=fixture()
+    g.u.eye.w= -1.0
+    g.u.options.x=1.0
+    g.u.box_half.items[1].w=1.0
+    g.u.projector=g.u.lamp;g.u.slide_axis=g.u.axis
+    let n=v3(0.0,0.0,1.0)
+    let p=v3(0.0,0.0,0.5)
+    let both=table_lamps(g,p,n,false)
+    assert both.x>0.99 && both.w>0.99
+    let together=table_chart(g,p,n,both,0.0)
+    g.shadow=solid_texel(splat4(0.25),false)
+    let a=table_lamps(g,p,n,false)
+    assert a.x==0.0 && a.w>0.99
+    g.shadow=solid_texel(splat4(1.0),false)
+    g.slide_shadow=solid_texel(splat4(0.25),false)
+    let b=table_lamps(g,p,n,false)
+    assert b.x>0.99 && b.w==0.0
+    let projector=table_chart(g,p,n,a,0.0)
+    let lens=table_chart(g,p,n,b,0.0)
+    assert length3(lens)>0.0 && length3(projector)>0.0
+    assert distance3(together,add3(projector,lens))<0.00001
+}
+
+test "The registered calibration marks stay on the same face under lamp motion" {
+    let g=fixture()
+    let front=v3(0.0,0.0,1.0)
+    let p=v3(0.106,0.43,0.5)
+    let a=registered_face(g,p,front,0)
+    let b=slide_uv(g,p)
+    g.u.light_vp.cols[3].x+=0.21
+    g.u.eye.x+=0.1
+    assert distance2(b,slide_uv(g,p))>0.2
+    assert near_f(distance2(a,registered_face(g,p,front,0)),0.0)
+    let corner=v3(0.5,1.0,0.5)
+    let right=v3(1.0,0.0,0.0)
+    let up=v3(0.0,1.0,0.0)
+    let edge=registered_face(g,corner,front,0)
+    assert distance2(edge,registered_face(g,corner,right,0))<0.00001
+    assert distance2(edge,registered_face(g,corner,up,0))<0.00001
+}
+
+test "Wide casts no colour in an unlit room or beyond the cone" {
+    let g=fixture()
+    let position=v3(0.0,0.0,0.5)
+    let normal=v3(0.0,0.0,1.0)
+    let v=make_vary(join3f(position,1.0),position,normal,splat4(0.0),v4(0.96,0.0,0.0,0.0),13,normal)
+    g.u.box_center.items[3].w=1.0
+    assert wide_fragment(g,v).w<0.0
+    g.u.options.x=4.0
+    let red=wide_fragment(g,v)
+    assert red.x>4.0*red.y && near_f(red.w,1.0)
+    v.color.w=1.0
+    assert sane(wide_fragment(g,v))
+    v.pos.x=0.6
+    assert wide_fragment(g,v).w<0.0
+    v.pos.x=0.0
+    g.u.lamp.w=0.0
+    assert wide_fragment(g,v).w<0.0
+}
+
+test "An eyelid stays on a sphere during a weighted close" {
+    let axis=normalize3(v3(0.95,0.0,0.309))
+    let d=v3(0.12,0.82,1.07)
+    for i in 0..33u64 {
+        let a=1.07*i.to_f32()/32.0
+        let q=hinge_vec(d,axis,cos_f(a),sin_f(a))
+        assert near_f(length3(d),length3(q))
+        assert near_f(dot3(d,axis),dot3(q,axis))
+    }
+}
+
+test "The thumb cap presses along its own axis and the barrel stays fixed" {
+    let g=fixture()
+    let a=Input {pos:v4(-0.024,0.032,-0.010,7.0),nor:v4(-0.6,0.8,0.0,1.0),
+                 uv:v4(0.5,0.5,0.58,0.18),color:v4(0.59,0.006,0.010,0.018)}
+    let up=vertex(g,a)
+    let red=fragment(g,up)
+    assert red.x>red.y*3.0 && red.x>red.z*3.0
+    g.u.lamp.w=0.0
+    let down=vertex(g,a)
+    assert near_f(down.pos.x-up.pos.x,0.6*0.0029)
+    assert near_f(down.pos.y-up.pos.y,-0.8*0.0029)
+    assert near_f(down.pos.z,up.pos.z)
+    a.pos.w=4.0
+    let fixed=vertex(g,a)
+    assert near_f(fixed.pos.x,up.pos.x) && near_f(fixed.pos.y,up.pos.y) && near_f(fixed.pos.z,up.pos.z)
+}

@@ -1,0 +1,162 @@
+namespace webship
+
+// A context is [signal, memory, pointer, module]. The common callback
+// path stays on the same guest. Only an actual swap needs property reads.
+priv fn selectGuest(mut m:Module,v:Browser)->u32 {
+    let b=code()
+    b.arg(0);b.global(v.current);b.call(v.exact)
+    b.when(VOID);b.op(0x0f);b.done()
+    b.arg(0);b.assign(v.current)
+    b.arg(0);b.member(v,0);b.assign(v.signal)
+    b.arg(0);b.member(v,1);b.assign(v.memory)
+    b.arg(0);b.member(v,2);b.assign(v.pointer)
+    b.arg(0);b.member(v,3);b.tee(1);b.int(3);b.at();b.call(v.exact)
+    b.op(0x45);b.when(VOID)
+    // Literal addresses can only be shared by instances of one module.
+    // Invalidate every tag before a different binary reuses an address.
+    b.int(0);b.int(0);b.int(4096);b.op(0xfc);b.index(11,0)
+    b.int(3);b.arg(1);b.put()
+    b.done()
+    m.add("",[R],VOID,[R],b)
+}
+priv fn sendToGuest(mut m:Module,v:Browser)->u32 {
+    let select=selectGuest(mut m,v)
+    let b=code()
+    // Arguments are (context, code, tag, value).
+    b.global(v.current);b.save(4);b.int(2);b.at();b.save(5)
+    b.arg(0);b.call(select)
+    b.int(2);b.arg(3);b.put()
+    b.global(v.busy);b.int(1);b.op(0x6a);b.assign(v.busy)
+    b.attempt(I)
+    b.global(v.signal);b.global(v.none);b.global(v.pointer)
+    b.arg(1);b.arg(2);b.call(v.signalArgs);b.call(v.deliver)
+    b.rescue()
+    // The error transition must run in the same instance that threw.
+    b.int(2);b.global(v.none);b.put()
+    b.global(v.signal);b.global(v.none);b.global(v.pointer)
+    b.int(1);b.arg(1);b.call(v.signalArgs);b.call(v.deliver)
+    b.done();b.save(6)
+    b.global(v.busy);b.int(1);b.op(0x6b);b.assign(v.busy)
+    b.int(2);b.arg(5);b.put()
+    // Return to the caller of a synchronous fork. At the outer boundary,
+    // leave the primary guest selected for direct web_submit clients.
+    b.global(v.busy);b.when(VOID)
+    b.arg(4);b.call(select)
+    b.otherwise()
+    b.int(39);b.at();b.op(0xd1);b.op(0x45);b.when(VOID)
+    b.int(39);b.at();b.call(select)
+    b.done();b.done()
+    b.arg(6)
+    m.add("",[R,I,I,R],I,[R,R,I],b)
+}
+priv fn callbacks(mut m:Module,v:Browser,x:Access,send:u32) {
+    let cb=code()
+    cb.arg(0);cb.method(v,v.callback,v.bind);cb.global(v.none);cb.global(v.current)
+    cb.arg(1);cb.box(v);cb.arg(2);cb.box(v);cb.invoke(v,4);cb.call(x.store)
+    let _=m.add("h_callback",[I,I,I],VOID,[],cb)
+    // Reentrant browser notifications must wait for the mutable guest
+    // borrow to end. A deliberate synchronous fork has its own session.
+    let event=code()
+    event.global(v.busy);event.when(VOID)
+    event.method(v,v.callback,v.bind);event.global(v.none);event.arg(0)
+    event.arg(1);event.box(v);event.arg(2);event.box(v);event.arg(3)
+    event.invoke(v,5);event.call(v.queue)
+    event.otherwise()
+    event.arg(0);event.arg(1);event.arg(2);event.arg(3);event.call(send);event.drop()
+    event.done()
+    let _=m.add("dispatch",[R,I,I,R],VOID,[],event)
+}
+priv fn mountGuest(mut m:Module,v:Browser,send:u32)->u32 {
+    let b=code()
+    // guest module, entry, exported values, byte length, pointer, memory, view
+    b.global(v.instanceType);b.arg(0);b.global(v.env);b.make(v,2)
+    b.prop(v,"exports");b.save(2)
+    b.arg(2);b.prop(v,"__wasm_call_ctors");b.global(v.none);b.invoke(v,0);b.drop()
+    b.arg(2);b.prop(v,"web_bytes");b.global(v.none);b.invoke(v,0);b.save(3)
+    b.arg(2);b.prop(v,"blood_alloc");b.global(v.none);b.arg(3);b.int(16);b.box(v)
+    b.invoke(v,2);b.call(v.integer);b.tee(4);b.op(0x45);b.when(VOID);b.op(0);b.done()
+    b.arg(2);b.prop(v,"memory");b.save(5)
+    b.global(v.u8Array);b.arg(5);b.global(v.buffer);b.call(v.get)
+    b.arg(4);b.box(v);b.arg(3);b.make(v,3);b.tee(6)
+    b.global(v.fill);b.call(v.get);b.arg(6);b.int(0);b.box(v);b.invoke(v,1);b.drop()
+    b.arg(2);b.prop(v,"web_signal");b.arg(5);b.arg(4);b.box(v);b.arg(0)
+    b.list(v,4);b.save(7)
+    b.arg(1);b.op(0x45);b.when(VOID);b.int(39);b.arg(7);b.put();b.done()
+    b.arg(7);b.arg(1);b.int(0);b.global(v.none);b.call(send)
+    let mount=m.add("",[R,I],I,[R,R,I,R,R,R],b)
+    let fork=code()
+    fork.refAt(0);fork.arg(1);fork.call(mount)
+    let _=m.add("h_fork",[I,I],I,[],fork)
+    mount
+}
+// Decode the small Blood preflight binary using stock browser operations.
+// The fallback covers hosts that predate Uint8Array.fromBase64.
+priv fn loadBytes(mut m:Module,v:Browser)->u32 {
+    let b=code()
+    b.global(v.u8Array);b.prop(v,"fromBase64");b.tee(1);b.call(v.boolean)
+    b.when(R)
+    b.arg(1);b.global(v.u8Array);b.arg(0);b.invoke(v,1)
+    b.otherwise()
+    b.global(v.realm);b.prop(v,"atob");b.global(v.realm);b.arg(0);b.invoke(v,1)
+    b.save(2)
+    // Reflect.get expects an object, so box the decoded byte string.
+    b.global(v.realm);b.prop(v,"String");b.arg(2);b.make(v,1);b.save(2)
+    b.arg(2);b.prop(v,"length");b.call(v.integer);b.save(3)
+    b.global(v.u8Array);b.arg(3);b.box(v);b.make(v,1);b.save(4)
+    b.arg(2);b.prop(v,"charCodeAt");b.save(6)
+    b.op(0x02);b.op(VOID);b.op(0x03);b.op(VOID)
+    b.arg(5);b.arg(3);b.op(0x4f);b.index(0x0d,1)
+    b.arg(4);b.arg(5);b.arg(6);b.arg(2);b.arg(5);b.box(v);b.invoke(v,1)
+    b.call(v.write);b.drop()
+    b.arg(5);b.int(1);b.op(0x6a);b.save(5);b.index(0x0c,0)
+    b.done();b.done()
+    b.arg(4);b.done()
+    m.add("",[R],R,[R,R,I,R,I,R],b)
+}
+priv fn startWorker(mut m:Module,v:Browser,mount:u32) {
+    let b=code()
+    b.arg(0);b.prop(v,"data");b.tee(1);b.member(v,0)
+    b.arg(1);b.member(v,1);b.call(v.integer);b.call(mount);b.drop()
+    let _=m.add("onmessage",[R],VOID,[R],b)
+}
+priv fn bootBridge(mut m:Module,v:Browser,mount:u32) {
+    let read=loadBytes(mut m,v)
+    startWorker(mut m,v,mount)
+    let b=code()
+    b.builtin(v,v.buffer,"buffer");b.builtin(v,v.fill,"fill")
+    b.builtin(v,v.copy,"set");b.builtin(v,v.decode,"decode");b.builtin(v,v.bind,"bind")
+    b.list(v,0);b.assign(v.empty)
+    b.global(v.decoderType);b.make(v,0);b.assign(v.decoder)
+    b.call(v.object);b.assign(v.env)
+    b.global(v.env);b.string(v,"env");b.call(v.object);b.tee(0);b.call(v.set);b.drop()
+    b.int(0);b.global(v.none);b.put()
+    b.int(1);b.global(v.realm);b.put();b.int(2);b.global(v.none);b.put()
+    // Typed Wasm function references satisfy the guest imports. No script
+    // creates an import object, stores a guest reference or handles callbacks.
+    for i in 0..m.links.len() {
+        let id=m.links[i].id
+        let label=m.links[i].name
+        if label=="dispatch" {b.reference(v,id);b.assign(v.callback)}
+        else if label=="onmessage" {b.reference(v,id);b.save(1)}
+        else {
+            b.arg(0);b.string(v,label);b.reference(v,id);b.call(v.set);b.drop()
+        }
+    }
+    b.global(v.realm);b.prop(v,"document");b.tee(2);b.call(v.boolean)
+    b.when(VOID)
+    b.global(v.ctor);b.arg(2);b.prop(v,"getElementById");b.arg(2)
+    b.string(v,"binary");b.invoke(v,1);b.prop(v,"dataset")
+    b.prop(v,"launch");b.call(read);b.make(v,1);b.int(0);b.call(mount);b.drop()
+    b.otherwise()
+    b.global(v.realm);b.string(v,"onmessage");b.arg(1);b.call(v.set);b.drop()
+    b.global(v.realm);b.prop(v,"postMessage");b.global(v.realm)
+    b.int(1);b.box(v);b.invoke(v,1);b.drop()
+    b.done()
+    m.entry=m.add("",[],VOID,[R,R,R],b)
+}
+priv fn dispatchers(mut m:Module,v:Browser,x:Access) {
+    let send=sendToGuest(mut m,v)
+    callbacks(mut m,v,x,send)
+    let mount=mountGuest(mut m,v,send)
+    bootBridge(mut m,v,mount)
+}

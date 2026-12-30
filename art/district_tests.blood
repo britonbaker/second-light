@@ -1,0 +1,42 @@
+namespace bake
+
+test "Every added city triangle stays in the reveal range and the shared geometry is unchanged" {
+    let m=empty()
+    shared(mut m)
+    let first=count(m);let sharedCount=m.common
+    city(mut m)
+    assert m.common==sharedCount && m.casters<m.common && m.i.len()%3==0
+    assert count(m)<262144 && count(m)>first && m.i.len()>sharedCount.to_u64()
+    for i in sharedCount.to_u64()..m.i.len() {
+        assert m.i[i]>=first && m.i[i]<count(m)
+    }
+    let panes=0u64;let dark=0u64;let office=0u64;let hotel=0u64
+    for j in first.to_u64()..count(m).to_u64() {
+        let k=16*j
+        let kind=m.v[k+3]
+        assert kind==10.0 || kind==11.0 || kind==14.0
+        assert m.v[k+7]>=0.0 && m.v[k+7]<=17.0
+        if kind==14.0 && m.v[k+8]==0.0 && m.v[k+9]==1.0 {
+            panes+=1
+            if m.v[k+15]==0.0 {dark+=1}
+            if m.v[k+10]==0.0 {hotel+=1}
+            if m.v[k+10]==1.0 {office+=1}
+            assert m.v[k+49]<m.v[k+1] && m.v[k+57]==0.0
+            let normal=m.v[k+4]*m.v[k+4]+m.v[k+6]*m.v[k+6]
+            assert (normal-1.0).abs()<0.0001
+        }
+    }
+    assert panes>600 && dark>80 && dark<panes/2
+    assert hotel==7*6*4 && office==9*5*4
+}
+
+test "The sky sampler sees a parapet at street height and open sky on its roof" {
+    let a=Survey {height:Vec.filled(FIELD*FIELD,0.0),deck:Vec.filled(FIELD*FIELD,0.0),
+        heat:Vec.filled(FIELD*FIELD,0.0),ice:Vec.filled(FIELD*FIELD,0.0)}
+    let k=FIELD*381+382
+    assert skyAt(a,k)==1.0
+    a.height[k+2]=0.53;a.height[k+3]=0.53
+    assert skyAt(a,k)<0.91
+    a.deck[k]=0.54
+    assert skyAt(a,k)==1.0
+}

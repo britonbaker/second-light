@@ -1,0 +1,151 @@
+namespace shade
+
+// The viewport wires are analytic circles on each lamp's actual rim.
+// Reconstruct the plane hit and its screen-space width. Silhouette rays
+// touch the same circle even while the projector exits the frame.
+fn screen_pt(g: Frame, p: V3) -> V2 {
+    let clip: V4 = project(g.u.vp, join3f(p, 1.0))
+    return add2f(mul2(div2f(xy4(clip), clip.w), v2(360.0, -360.0)), 360.0)
+}
+
+fn guide_line(p: V2, a: V2, b: V2) -> f32 {
+    let v: V2 = sub2(b, a)
+    let d: V2 = sub2(p, a)
+    let f: f32 = sat(dot2(v, d) / max_f(dot2(v, v), 0.00001))
+    return 1.0 - smooth(0.053, 0.86, length2(sub2(d, mul2f(v, f))))
+}
+
+fn perpendicular(a: V3, b: V3) -> V3 {
+    return v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+}
+
+fn guide_cone(g: Frame, pixel: V2, ray: V3, start: V3, axis: V3) -> f32 {
+    let p: V2 = screen_pt(g, start)
+    let center: V3 = add3(start, mul3f(axis, 1.1196))
+    let eye: V3 = xyz4(g.u.eye)
+    let eye_delta: V3 = sub3(eye, start)
+    let axial: f32 = dot3(eye_delta, axis)
+    let lateral: V3 = sub3(eye_delta, mul3f(axis, axial))
+    let tangent: V3 = normalize3(lateral)
+    let cosine: f32 = clamp(0.41314 * axial / length3(lateral), -0.999, 0.999)
+    let wing: V3 = mul3f(perpendicular(axis, tangent), 0.46253 * sqrt_f(1.0 - cosine * cosine))
+    let foot: V3 = add3(center, mul3f(tangent, 0.46253 * cosine))
+    let left: V2 = screen_pt(g, add3(foot, wing))
+    let right: V2 = screen_pt(g, sub3(foot, wing))
+    let end: V2 = screen_pt(g, add3(start, mul3f(axis, -start.y / axis.y)))
+    let edges: f32 = max_f(guide_line(pixel, p, left), guide_line(pixel, p, right))
+    let wire: f32 = max_f(edges, 0.73 * guide_line(pixel, p, end))
+    let den: f32 = dot3(ray, axis)
+    let depth: f32 = (1.1196 - axial) / den
+    if depth > 0.001 && abs_f(den) > 0.001 {
+        let hit: V3 = sub3(add3(eye, mul3f(ray, depth)), center)
+        let r: f32 = length3(hit)
+        let offset: f32 = min_f(abs_f(r - 0.46253), abs_f(r - 0.42506))
+        let radial: V3 = div3f(hit, max_f(r, 0.0001))
+        let stretch: f32 = dot3(ray, radial) / den
+        let scale: f32 = depth * sqrt_f(1.0 + stretch * stretch) / 1021.175
+        wire = max_f(wire, 1.0 - smooth(0.055 * scale, 0.865 * scale, offset))
+    }
+    let delta: V2 = sub2(pixel, p)
+    let radius: f32 = length2(delta)
+    let dots: f32 = sat(1.0 - abs_f(radius - 8.05)) * smooth(-0.42, 0.54, sin_f(delta.x * 2.29) * cos_f(delta.y * 2.33))
+    return max_f(wire, max_f(dots, 1.0 - smooth(1.43, 2.21, radius)))
+}
+
+fn wire_view(g: Frame, uv: V2, color: V3) -> V3 {
+    let pixel: V2 = mul2f(uv, 720.0)
+    let clip: V4 = project(g.u.inv_vp, join2ff(add2(mul2(uv, v2(2.0, -2.0)), v2(-1.0, 1.0)), 1.0, 1.0))
+    let ray: V3 = normalize3(sub3(div3f(xyz4(clip), clip.w), xyz4(g.u.eye)))
+    let amber: f32 = guide_cone(g, pixel, ray, xyz4(g.u.projector), xyz4(g.u.slide_axis))
+    let rear: f32 = guide_cone(g, pixel, ray, v3(-3.62878, 2.94145, -2.13320), v3(0.269293, -0.871112, -0.410665))
+    let front: f32 = guide_cone(g, pixel, ray, v3(-0.504945, 1.92669, 3.96827), v3(0.663689, -0.603602, -0.441794))
+    let faint: f32 = 1.0 - smooth(0.042, 0.93, abs_f(distance2(pixel, v2(611.0, 359.6)) - 36.5))
+    let ink: f32 = max_f(faint, max_f(rear, front))
+    let pen: V3 = mix3(color, v3(0.006, 0.005, 0.005), 0.82 * ink)
+    let light: f32 = smooth(0.08, 0.49, max_f(color.x, max_f(color.y, color.z)))
+    pen = mix3(pen, v3(0.855, 0.559, 0.247), 0.77 * amber * (1.0 - 0.89 * light))
+    let origin: V2 = screen_pt(g, splat3(0.0))
+    let d: V2 = sub2(pixel, origin)
+    let cursor: f32 = 1.0 - smooth(0.11, 0.91, abs_f(length2(d) - 7.3))
+    let cross_hair: f32 = (1.0 - smooth(8.4, 13.3, length2(d))) * (1.0 - smooth(0.0, 0.77, min_f(abs_f(d.x), abs_f(d.y))))
+    pen = mix3(pen, splat3(0.001), 0.73 * cross_hair)
+    return mix3(pen, select3(v3(0.69, 0.178, 0.105), splat3(0.87), d.x * d.y > 0.0), 0.81 * cursor)
+}
+
+// Resolve only the moving body. Its sign bit is set during the final
+// depth-equal draw. Static surfaces cannot smear across one another.
+// Keep forward scatter, foreground occlusion and the lamp iris independent.
+fn crossing_exposure(g: Frame, q: V2, scene: V4) -> V3 {
+    let here: V3 = xyz4(scene)
+    let center: V3 = xyz4(column(model(g.u.model, 2), 3))
+    let eye: V3 = xyz4(g.u.eye)
+    let far: V4 = project(g.u.inv_vp, join2ff(add2(mul2(q, v2(2.0, -2.0)), v2(-1.0, 1.0)), 1.0, 1.0))
+    let ray: V3 = sub3(div3f(xyz4(far), far.w), eye)
+    let lanePoint: V3 = add3(eye, mul3f(ray, (center.z - eye.z) / min_f(-0.001, ray.z)))
+    let relative: V3 = sub3(lanePoint, center)
+    if abs_f(relative.x) > 1.95 || abs_f(relative.y) > 1.61 {
+        return here
+    }
+    if scene.w > 0.0 && scene.w < distance3(eye, lanePoint) - 1.16 {
+        return here
+    }
+    let cone_pos: f32 = (angular(g, lanePoint) - g.u.axis.w) / (1.0 - g.u.axis.w)
+    let mask: f32 = smooth(0.30, 0.52, cone_pos)
+    if mask < 0.001 {
+        return here
+    }
+    let path: V3 = v3(-g.u.options.w * 0.5, 0.0, 0.0)
+    let start: V4 = project(g.u.vp, join3f(sub3(lanePoint, path), 1.0))
+    let stop: V4 = project(g.u.vp, join3f(add3(lanePoint, path), 1.0))
+    let sweep: V2 = mul2(sub2(div2f(xy4(stop), stop.w), div2f(xy4(start), start.w)), v2(0.5, -0.5))
+    let sum: V3 = splat3(0.0)
+    let weight: f32 = 0.0
+    for i in -9i32..10i32 {
+        let u: f32 = f_from_i(i) / 19.0
+        let sample_at: V2 = add2(q, mul2f(sweep, u))
+        let tap: V4 = sample_lod(g.src, sample_at, 0.0)
+        let w: f32 = 1.0 - 1.74 * u * u
+        let inside: bool = tap.w < 0.0 || (scene.w < 0.0 && tap.w >= distance3(eye, lanePoint) - 1.16)
+        sum = add3(sum, mul3f(select3(here, xyz4(tap), inside), w))
+        weight = weight + w
+    }
+    return mix3(here, div3f(sum, weight), 0.93 * mask)
+}
+
+fn tabletop_display(g: Frame, q: V2, scene: V4) -> V4 {
+    let mode: f32 = g.u.options.x
+    let near: V3 = xyz4(sample_lod(g.near_glow, q, 0.0))
+    let far: V3 = xyz4(sample_lod(g.far_glow, q, 0.0))
+    let strength: f32 = select(0.018, 0.145, mode == 2.0)
+    let exposed: V3 = xyz4(scene)
+    if mode == 4.0 && g.u.options.w < 0.0 {
+        exposed = crossing_exposure(g, q, scene)
+    }
+    let energy: V3 = add3(exposed, add3(mul3f(near, strength), mul3f(far, 0.52 * strength)))
+    let hand: f32 = box(g.u.box_half, 1).w
+    if hand > 0.35 {
+        let air: V3 = haze(g, q, abs_f(scene.w), 0.5)
+        let amount: f32 = lens_power(g) * select(0.083, 0.146, mode == 2.0)
+        energy = add3(energy, mul3f(air, amount))
+    }
+    let xy: V2 = sub2f(q, 0.5)
+    let raw: V3 = max3(mul3f(energy, 1.0 - hand * 0.47 * dot2(xy, xy)), splat3(0.0))
+    let result: V3 = div3(raw, add3f(mul3f(raw, 0.347), 1.0))
+    if mode == 2.0 || mode == 4.0 {
+        result = grade(mul3f(raw, select(0.93, 1.26, mode == 4.0)))
+        result = add3f(result, 0.00153)
+    } else if hand > 0.35 {
+        // Leave the original projector exposure alone. As a second light
+        // arrives, roll just the highlights toward white so its lettering
+        // and the two sets of coloured swatches survive the overlap.
+        let excess: V3 = max3(sub3f(result, 0.64), splat3(0.0))
+        let rolled: V3 = div3(excess, add3f(mul3f(excess, 2.777778), 1.0))
+        result = add3(result, mul3f(sub3(rolled, excess), lens_power(g)))
+    }
+    let display: V3 = pow3(clamp3(result, splat3(0.0), splat3(1.0)), splat3(0.45454545))
+    let guides: f32 = 1.0 - smooth(6.68, 7.31, box(g.u.box_center, 4).w)
+    if guides > 0.0 {
+        display = mix3(display, wire_view(g, q, display), guides)
+    }
+    return join3f(display, 1.0)
+}

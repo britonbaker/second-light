@@ -1,0 +1,58 @@
+namespace webship
+
+priv fn read(path:str)->str needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed} {
+    std.sys.Fs.read_text(path)?
+}
+priv fn encodeFile(path:str)->str needs {std.sys.Fs} fails {std.sys.IoError} {
+    let bytes=std.sys.Fs.read(path)?
+    std.enc.base64_str(bytes,.Standard)
+}
+// The browser consumes one generated expression. No handles, callbacks,
+// data conversion or application logic is emitted as script.
+priv fn activate()->str {
+    "self.WebAssembly?.instantiateStreaming?.(fetch(self.w||name),self)"
+}
+priv fn page(single:bool)->u8 needs {std.sys.Fs,std.sys.Stdio} fails {std.sys.IoError,std.Malformed} {
+    let bridge=bridgeCode()
+    std.sys.Fs.write_atomic("out/refs.wasm",bridge)?
+    let glue=std.enc.base64_str(bridge,.Standard)
+    let host=activate()
+    let surf=read("assets/stage.wgsl")?
+    let post=read("assets/post.wgsl")?
+    if host.contains("</script") || surf.contains("</script") || post.contains("</script") {return 44}
+    let starter=encodeFile("out/start.wasm")?
+    let adapterSize=host.len()
+    let body=document(PlayerCode{shader:surf,finish:post,bridge:glue,starter,host})?
+    let module=std.sys.Fs.read("out/light.wasm")?
+    let film=std.sys.Fs.read("assets/film.mp4")?
+    let tall=std.sys.Fs.read("assets/portrait.mp4")?
+    let packed=std.sys.Fs.read("site/scene.bin")?
+    if packed.len()<256 || module.len()<8 || film.len()<128 || tall.len()<128 {return 45}
+    std.sys.Fs.write_atomic("site/light.wasm",module)?
+    std.sys.Fs.write_atomic("site/film.mp4",film)?
+    std.sys.Fs.write_atomic("site/portrait.mp4",tall)?
+    let release=body.replace("~MODULE~","./light.wasm").replace("~SCENE~","./scene.bin").replace("~FILM~","./film.mp4").replace("~TALL~","./portrait.mp4")
+    // Only the hosted page advertises a share image. The offline build
+    // remains self-contained and needs no connection to the live site.
+    let image="https://second-light.britonbaker.chatgpt.site/poster.jpg"
+    let card="<meta property=\"og:type\" content=\"website\">\n<meta property=\"og:title\" content=\"$TITLE\">\n<meta property=\"og:description\" content=\"$DESCRIPTION\">\n<meta property=\"og:image\" content=\"$image\">\n<meta property=\"og:image:width\" content=\"1280\">\n<meta property=\"og:image:height\" content=\"720\">\n<meta name=\"twitter:card\" content=\"summary_large_image\">\n<meta name=\"twitter:image\" content=\"$image\">\n"
+    release=release.replace("</title>\n","</title>\n$card")
+    let poster=std.sys.Fs.read("assets/poster.jpg")?
+    std.sys.Fs.write_atomic("site/poster.jpg",poster)?
+    std.sys.write_text("site/index.html",release)?
+    if single {
+        let wasm=std.enc.base64_str(module,.Standard)
+        let media=std.enc.base64_str(film,.Standard)
+        let phone=std.enc.base64_str(tall,.Standard)
+        let data=std.enc.base64_str(packed,.Standard)
+        let local=body.replace("~MODULE~","data:application/wasm;base64,$wasm")
+            .replace("~SCENE~","data:application/octet-stream;base64,$data")
+        // Some media engines only decode an actual file. The folder package
+        // opens directly from disk and never fetches a local Wasm file.
+        std.sys.write_text("out/local.html",local.replace("~FILM~","./film.mp4").replace("~TALL~","./portrait.mp4"))?
+        let full=local.replace("href=\"~FILM~\"","download=\"Second Light.mp4\" href=\"data:video/mp4;base64,$media\"")
+        std.sys.write_text("out/Second Light.html",full.replace("href=\"~TALL~\"","download=\"Second Light - Portrait.mp4\" href=\"data:video/mp4;base64,$phone\""))?
+    }
+    std.sys.Stdio.write_out("Page ${release.len()} / adapter $adapterSize / Wasm ${module.len()} / scene ${packed.len()}\n")?
+    0
+}

@@ -1,0 +1,357 @@
+namespace projection
+
+test "The opening holds the lens still while its slide crosses the set" {
+    let p:[f32;24]=[0.0;24]
+    let g:[f32;416]=[0.0;416]
+    let _=frame(mut p,0.31,5)
+    let _=stage(mut g,p,1080.0,1,0.0,0.0)
+    let origin=p[0]
+    let vp:[f32;16]=[0.0;16]
+    for i in 0..16u64 {vp[i]=g[i]}
+    let _=frame(mut p,1.45,5)
+    let _=stage(mut g,p,1080.0,1,0.0,0.0)
+    assert origin-p[0]>2.35 && g[60]==1.0
+    for i in 0..16u64 {assert (g[i]-vp[i]).abs()<0.00002}
+    let _=frame(mut p,2.48,5)
+    let _=stage(mut g,p,1080.0,1,0.0,0.0)
+    assert g[60]==7.0 && g[55]>0.99
+    for i in 0..16u64 {assert (g[i]-vp[i]).abs()<0.00002}
+    let _=frame(mut p,4.48,5)
+    let _=stage(mut g,p,1080.0,1,0.0,0.0)
+    assert g[60]==2.0 && (g[15]-vp[15]).abs()>0.25
+}
+
+test "Only the chart registration changes across the opening click" {
+    let a:[f32;24]=[0.0;24]
+    let b:[f32;24]=[0.0;24]
+    for cut in [4u32,5u32] {
+        let _=frame(mut a,1.41,cut)
+        let _=frame(mut b,1.97,cut)
+        assert a[7]==5.0 && b[7]==7.0 && a[6]==1.0 && b[6]==1.0
+        for i in 0..16u64 {
+            // The press leaves a small spring tail in height and wrist roll.
+            if i==1 || i==4 || i==11 {assert (a[i]-b[i]).abs()<0.0005}
+            else if i!=7 && i!=8 {assert (a[i]-b[i]).abs()<0.00002}
+        }
+        let _=frame(mut a,CLICK_AT+0.056,cut)
+        assert a[6]<0.001
+        let _=frame(mut a,4.62,cut)
+        if cut==5 {assert a[7]==6.0} else {assert a[7]==4.0}
+        let _=frame(mut a,6.08,cut)
+        assert a[7]==4.0
+    }
+    assert filmFrames(4)==330 && filmFrames(5)==390
+}
+
+test "A press registers the chart before snow on both live and paused controls" {
+    let s:[f32;32]=[0.0;32]
+    let a:[f32;24]=[0.0;24]
+    let g:[f32;416]=[0.0;416]
+    for paused in [0.0f32,1.0] {
+        let _=step(mut s,mut a,mut g,1,5.0,0.0,0.0,720.0)
+        let _=step(mut s,mut a,mut g,6,0.94,0.0,0.0,720.0)
+        s[4]=paused
+        for kind in [7.0f32,2.0,4.0,1.0] {
+            let _=step(mut s,mut a,mut g,7,9.0,0.0,0.0,720.0)
+            for j in 0..20u64 {let _=step(mut s,mut a,mut g,0,0.0,0.0,0.016,720.0)}
+            assert g[60]==kind && g[55]>0.99 && s[15]==0.0
+        }
+    }
+}
+
+test "The same lit face can be picked on either side of an orientation change" {
+    let p:[f32;24]=[0.0;24]
+    let g:[f32;416]=[0.0;416]
+    let c:[f32;160]=[0.0;160]
+    let point:[f32;3]=[0.0;3]
+    let _=frame(mut p,0.83,5)
+    c[35]=720.0;c[93]=2.0
+    for w in [390.0f32,844.0,720.0] {
+        c[6]=w;c[7]=if w==390.0 {844.0} else if w==844.0 {390.0} else {w}
+        raster(mut c,mut g)
+        assert (c[91]*c[92]-518400.0).abs()<1200.0
+        let _=stage(mut g,p,c[35],1,0.0,0.0)
+        let x=g[64]-0.026;let y=g[65]+0.084;let z=g[66]+g[86]
+        let depth=x*g[3]+y*g[7]+z*g[11]+g[15]
+        let u=(x*g[0]+y*g[4]+z*g[8]+g[12])/depth
+        let v=(x*g[1]+y*g[5]+z*g[9]+g[13])/depth
+        assert pick(mut point,g,u,v)==1
+        assert (x-point[0]).abs()<0.001 && (y-point[1]).abs()<0.001 && (z-point[2]).abs()<0.001
+        assert pick(mut point,g,0.0,0.98)==1
+        assert point[2]<z-2.0 && point[2]> -24.0
+    }
+}
+
+test "Mouse motion takes over in one frame without firing or unmuting" {
+    let c:[f32;160]=[0.0;160]
+    let s:[f32;32]=[0.0;32]
+    let p:[f32;24]=[0.0;24]
+    let g:[f32;416]=[0.0;416]
+    assert configure(mut c,0,1440.0,12,8,0)==1
+    let _=dispatch(mut s,mut p,mut g,mut c,1,1440.0,810.0,0,2,0.0,-1.0,-1.0,0,0.0)
+    assert c[16]==1.0 && s[9]==0.0 && g[60]==1.0
+    for x in [800.0f32,465.0,490.0] {
+        let _=dispatch(mut s,mut p,mut g,mut c,10,x,405.0,0,0,0.0,-1.0,-1.0,0,0.0)
+        assert s[9]==1.0 && c[94]==1.0 && c[18]==0.0
+    }
+    assert (c[89]+0.319444).abs()<0.0001
+    let _=dispatch(mut s,mut p,mut g,mut c,0,0.0,0.0,0,0,0.017,-1.0,-1.0,0,5.0)
+    assert c[94]==0.0 && g[60]==1.0 && s[25]<0.0
+    let _=dispatch(mut s,mut p,mut g,mut c,11,0.0,0.0,0,0,0.0,-1.0,-1.0,0,0.0)
+    assert s[9]==0.0 && c[31]==0.0 && c[16]==1.0
+}
+
+test "Safe area insets move controls independently of the aiming surface" {
+    let c:[f32;160]=[0.0;160]
+    let s:[f32;32]=[0.0;32]
+    c[0]=1.0;c[2]=1.0;c[5]=1.0;c[6]=844.0;c[7]=390.0
+    c[56]=59.0;c[58]=59.0;c[59]=21.0
+    arrange(mut c,s)
+    assert c[25]==844.0 && c[30]==390.0
+    assert c[120]+c[122]<=775.0
+    assert c[148]>=69.0 && c[149]+c[151]<=359.0
+    assert hit(c,844.0-28.0,24.0)==1 && hit(c,c[120]+20.0,28.0)==6
+}
+
+test "Wide is culled on a missed print, outside the beam and after the pass" {
+    let s:[f32;24]=[0.0;24]
+    let g:[f32;416]=[0.0;416]
+    let _=frame(mut s,7.83,5)
+    let _=stage(mut g,s,1080.0,1,0.0,0.0)
+    let laneTime=g[87]-STARTLE
+    blockCrossing(mut g,laneTime)
+    assert crossing(g)
+    let light=g[55]
+    g[55]=0.0;assert !crossing(g)
+    g[55]=light
+    g[60]=2.0;assert !crossing(g)
+    g[60]=4.0
+    g[67]=0.0;assert !crossing(g)
+    g[67]=EXIT_PASS;assert !crossing(g)
+    g[67]=0.95
+    for i in 56..59u64 {g[i]= -g[i]}
+    assert !crossing(g)
+}
+
+test "Wide crosses outward and all four eyes stay centred" {
+    let s:[f32;24]=[0.0;24]
+    let g:[f32;416]=[0.0;416]
+    let rows:[f32;288]=[0.0;288]
+    let last= -14.0f32
+    for t in 0..88u64 {
+        let _=frame(mut s,7.26+t.to_f32()/60.0,5)
+        let _=stage(mut g,s,1080.0,1,0.0,0.0)
+        let laneTime=g[87]-STARTLE
+        blockCrossing(mut g,laneTime)
+        assert g[71]>last && g[75]==REAR_LANE && g[150]==REAR_LANE
+        if t>0 {assert (g[71]-last-WIDE_SPEED/60.0).abs()<0.0001}
+        last=g[71]
+        widePose(mut rows,g[67])
+        assert rows[80]==1.0 && rows[85]==1.0 && rows[90]==1.0
+        assert rows[83]==0.0 && rows[87]==0.0 && rows[91]==0.0
+        for e in 0..4u64 {
+            let eye=EYES[e]
+            for j in 0..3u64 {
+                let k=(6+e)*16+4*j
+                let a=[rows[k],rows[k+1],rows[k+2]]
+                assert (dot(a,a)-1.0).abs()<0.0001
+                assert (dot(a,eye)+rows[k+3]-eye[j]).abs()<0.0001
+            }
+        }
+    }
+    assert last>4.5
+}
+
+test "Wide returns on the opposite heading at the same height with contact-timed strides" {
+    let g:[f32;416]=[0.0;416]
+    g[60]=4.0
+    for pass in 0..2u64 {
+        let back=pass==1
+        let start=if back {RETURN_AFTER} else {0.0f32}
+        let direction=if back {-1.0f32} else {1.0f32}
+        let beats=contacts(back)
+        let prev= -18.0f32
+        for i in 0..7u64 {
+            let elapsed=start+beats[i]
+            g[87]=STARTLE+elapsed
+            let laneTime=g[87]-STARTLE
+            blockCrossing(mut g,laneTime)
+            assert g[144]==direction*WIDE_SCALE
+            assert g[149]==WIDE_HEIGHT && g[150]==REAR_LANE
+            assert g[71]*direction>prev
+            prev=g[71]*direction
+            assert (stridePhase(g[67])-3.25-(i.to_f32()-3.0)*3.14159265).abs()<0.0001
+            if i==3 {assert (g[71]+2.34).abs()<0.0001}
+        }
+    }
+}
+
+test "Wide crosses level just above the floor with no reaction to a moving observer" {
+    let g:[f32;416]=[0.0;416]
+    let h:[f32;416]=[0.0;416]
+    let pose:[f32;288]=[0.0;288]
+    let firstTrail=0.0f32
+    let flexed=false
+    for i in 0..241u64 {
+        let t=0.19+i.to_f32()/160.0
+        let a=t*9.7
+        g[60]=4.0;g[87]=STARTLE+t
+        h[60]=4.0;h[87]=STARTLE+t
+        g[48]= -9.0;g[49]=2.0;g[50]=11.5
+        g[52]= -6.0;g[53]=3.0;g[54]=8.0
+        h[48]=8.0*a.sin();h[49]=4.9*a.cos();h[50]=6.5
+        h[52]=6.0*a.cos();h[53]=0.9;h[54]=7.5
+        h[56]=a.cos();h[58]=a.sin()
+        let laneTime=g[87]-STARTLE
+        blockCrossing(mut g,laneTime)
+        blockCrossing(mut h,laneTime)
+        for j in 136..152u64 {assert h[j]==g[j]}
+        assert g[144]==WIDE_SCALE && g[145]==0.0 && g[146]==0.0
+        assert g[137]==0.0 && g[141]==WIDE_SCALE
+        assert g[150]< -6.0 && g[149]==WIDE_HEIGHT
+        widePose(mut pose,g[67])
+        if i==0 {firstTrail=pose[11]}
+        if (pose[11]-firstTrail).abs()>0.2 {flexed=true}
+        for j in 4..10u64 {
+            let k=j*16
+            assert pose[k+2]==0.0 && pose[k+6]==0.0 && pose[k+10]==1.0
+        }
+    }
+    assert flexed && WIDE_HEIGHT>0.88 && WIDE_HEIGHT<0.92
+}
+
+test "Waiting draws two shuffled sides with independent gaps, including across seed wrap" {
+    let p=player(5,1)
+    p.route=16777214
+    p.react=SETTLED
+    let previous=0.0f32
+    let shortest=12.0f32
+    let longest=5.0f32
+    for i in 0..128u32 {
+        let delay=interval(p.route)
+        assert delay>=5.0 && delay<=12.0
+        shortest=std.num.min(shortest,delay)
+        longest=std.num.max(longest,delay)
+        let offset=RETURN_AFTER+delay+PASS_CENTRE
+        assert passAge(runTime(offset-1.0,p.route))>EXIT_PASS
+        let t=runTime(offset,p.route)
+        let direction=heading(t)
+        if i&1==1 {assert direction!=previous}
+        previous=direction
+        assert (passAge(t)-PASS_CENTRE).abs()<0.00001
+        p.react=SETTLED+delay-0.018
+        advanceEncounter(mut p,0.05)
+        assert (p.react-SETTLED-0.032).abs()<0.00001
+        if i==1 {assert p.route==0}
+    }
+    assert shortest<5.5 && longest>11.5
+}
+
+test "Aiming, changing layers and seeing Wide all use the same lens" {
+    let pose:[f32;24]=[0.0;24]
+    let g:[f32;416]=[0.0;416]
+    for layer in [4u32,5u32] {
+        let p=player(layer,1)
+        for frameIndex in 0..filmFrames(layer) {
+            p.time=frameIndex.to_f32()/30.0
+            sampleView(mut p,mut pose,mut g,0.0,720.0)
+            assert g[59]==0.9794
+        }
+        p.time=1.22
+        sampleView(mut p,mut pose,mut g,0.0,720.0)
+        takeAim(mut p,mut pose)
+        p.noticed=true;p.world=4;p.watch=NOTICE
+        for i in 0..1380u32 {
+            let clock=i.to_f32()/60.0
+            p.point=[-1.226+2.5*clock.sin(),0.649,0.85+2.6*(2.0*clock).sin()]
+            sampleView(mut p,mut pose,mut g,1.0/60.0,720.0)
+            assert g[59]==0.9794
+        }
+    }
+}
+
+test "Taking control during either flinch preserves the wrist without accumulating recoil" {
+    let pose:[f32;24]=[0.0;24]
+    let recorded:[f32;416]=[0.0;416]
+    let held:[f32;416]=[0.0;416]
+    for layer in [4u32,5u32] {
+        for age in [1.02f32,1.21,4.22,4.41] {
+            let p=player(layer,1)
+            p.time=lead(layer)+STARTLE+age
+            sampleView(mut p,mut pose,mut recorded,0.0,720.0)
+            takeAim(mut p,mut pose)
+            assert p.noticed && p.carried && p.held
+            p.pause=true
+            for i in 0..5u32 {
+                sampleView(mut p,mut pose,mut held,0.016,720.0)
+                for j in 52..59u64 {assert (recorded[j]-held[j]).abs()<0.0001}
+                for j in 120..136u64 {assert (recorded[j]-held[j]).abs()<0.0001}
+            }
+            p.pause=false
+            p.point=[1.0,0.7,0.53]
+            for j in 0..120u32 {sampleView(mut p,mut pose,mut held,1.0/60.0,720.0)}
+            for j in 0..3u64 {
+                assert (pose[j]-p.point[j]).abs()<0.001
+                assert pose[j+3]==p.grip[j]
+            }
+        }
+    }
+}
+
+test "Every pass startles the hand after contact and restores the exact aim" {
+    let pose:[f32;24]=[0.0;24]
+    let g:[f32;416]=[0.0;416]
+    let rest:[f32;416]=[0.0;416]
+    let p=player(5,1)
+    p.noticed=true;p.held=true;p.world=4;p.watch=NOTICE+0.49
+    p.freezeAt=1.22;p.point=[-1.226,0.649,0.85];p.grip=[0.58,-0.778,6.7]
+    for j in 0..3u64 {pose[16+j]=p.point[j]}
+    for route in 0..64u32 {
+        let start=RETURN_AFTER+interval(route)
+        p.route=route;p.react=start+PASS_CENTRE
+        sampleView(mut p,mut pose,mut rest,0.0,720.0)
+        p.react=start+1.043
+        sampleView(mut p,mut pose,mut g,0.0,720.0)
+        for k in 0..16u64 {assert g[k]==rest[k]}
+        assert g[57]>rest[57]+0.04
+        assert g[53]>rest[53]+0.06
+        assert g[75]==REAR_LANE && g[149]==WIDE_HEIGHT
+        for j in 0..3u64 {assert pose[j]==p.point[j] && pose[j+3]==p.grip[j]}
+        p.react=start+1.82
+        sampleView(mut p,mut pose,mut g,0.0,720.0)
+        for k in 0..60u64 {assert g[k]==rest[k]}
+        for k in 120..136u64 {assert g[k]==rest[k]}
+    }
+}
+
+test "An idle pass has one animation and footstep clock without rewinding the stain" {
+    let s:[f32;32]=[0.0;32]
+    let pose:[f32;24]=[0.0;24]
+    let g:[f32;416]=[0.0;416]
+    let c:[f32;160]=[0.0;160]
+    let p=player(5,1)
+    p.noticed=true;p.held=true;p.world=4;p.watch=NOTICE+0.49
+    p.freezeAt=1.22;p.point=[-1.226,0.649,0.85];p.grip=[0.0,0.0,6.7]
+    c[16]=1.0
+    for route in 0..8u32 {
+        p.route=route
+        p.react=RETURN_AFTER+interval(route)+PASS_CENTRE
+        sampleView(mut p,mut pose,mut g,0.0,720.0)
+        writePlayer(mut s,p)
+        scorePlan(s,mut c,2.0)
+        assert g[87]==8.86 && g[75]==REAR_LANE && g[149]==WIDE_HEIGHT
+        assert (g[71]+2.34).abs()<0.0001
+        assert (c[77]-passAge(g[67])).abs()<0.00001
+        assert c[78]==FOOT_SECONDS*(1+route%3).to_f32()
+        if fromRight(route) {assert g[144]<0.0 && c[76]==9.0}
+        else {assert g[144]>0.0 && c[76]==8.0}
+        p.pause=true
+        sampleView(mut p,mut pose,mut g,0.05,720.0)
+        assert p.react==s[14] && g[87]==8.86
+        p.pause=false
+    }
+    advanceWorld(mut p)
+    assert !p.noticed && p.react==0.0 && p.world==5
+    sampleView(mut p,mut pose,mut g,0.0,720.0)
+    assert !crossing(g)
+}

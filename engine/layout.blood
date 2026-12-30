@@ -1,0 +1,76 @@
+namespace projection
+
+// The same rectangles drive pointer hit testing and the rendered controls.
+// Device-independent pixels keep a drag invariant across resolution changes.
+priv fn rect(mut c:[f32],id:u64,x:f32,y:f32,w:f32,h:f32) {
+    let n=96+4*id
+    c[n]=x.round();c[n+1]=y.round();c[n+2]=w.round();c[n+3]=h.round()
+}
+priv fn inside(c:[f32],id:u64,x:f32,y:f32)->bool {
+    let n=96+4*id
+    x>=c[n] && y>=c[n+1] && x<c[n]+c[n+2] && y<c[n+1]+c[n+3]
+}
+priv fn hit(c:[f32],x:f32,y:f32)->u32 {
+    if c[3]>0.0 {
+        if inside(c,15,x,y) {return 15}
+        for i in 8..13u64 {if inside(c,i,x,y) {return i.to_u32()}}
+        if inside(c,14,x,y) {return 0}
+        return 8
+    }
+    if inside(c,13,x,y) {return 13}
+    for i in 2..8u64 {if inside(c,i,x,y) {return i.to_u32()}}
+    if inside(c,1,x,y) {return 1}
+    0
+}
+// c[21..22] is the CSS viewport. The GPU budget is independent of it.
+// Controls are overlaid. They never change the lens, even in fullscreen.
+priv fn arrange(mut c:[f32],s:[f32]) {
+    let w=std.num.max(1.0,c[6]);let h=std.num.max(1.0,c[7])
+    let edge=if w<560.0 || h<420.0 {10.0} else {22.0}
+    c[21]=w;c[22]=h;c[23]=0.0;c[24]=0.0;c[25]=w;c[30]=h
+    c[26]=if w<450.0 {1.0} else {0.0}
+    c[27]=edge
+    for i in 96..160u64 {c[i]=0.0}
+    rect(mut c,1,0.0,0.0,w,h)
+    if c[0]==0.0 || s[4]!=0.0 {
+        rect(mut c,7,0.5*w-63.0,0.5*h-23.0,126.0,46.0)
+    }
+    if c[95]!=0.0 && s[4]==0.0 && c[3]==0.0 {return}
+    let left=edge+c[56];let top=edge+c[57]
+    let right=w-edge-c[58];let bottom=h-edge-c[59]
+    let n=if c[5]>0.0 {5u64} else {4u64}
+    let size=std.num.clamp(((right-left)/n.to_f32()).floor(),24.0,if w<560.0 {40.0} else {44.0})
+    c[29]=size
+    for i in 0..n {
+        rect(mut c,2+i,right-(n-i).to_f32()*size,top,size,size)
+    }
+    if h>=174.0 {
+        let ww=std.num.min(right-left,if c[80]>0.0 {211.0} else if w<551.0 {84.0} else {126.0})
+        rect(mut c,13,left,bottom-40.0,ww,40.0)
+    }
+    if c[3]!=0.0 {
+        let width=std.num.min(right-left,356.0)
+        let height=std.num.min(bottom-top,if c[2]>0.0 {295.0} else {378.0})
+        let x=right-width;let y=top
+        rect(mut c,14,x,y,width,height)
+        rect(mut c,8,right-46.0,y+4.0,42.0,42.0)
+        let half=(width-40.0)*0.5
+        if height>=212.0 {rect(mut c,15,x+16.0,y+height-158.0,width-32.0,42.0)}
+        rect(mut c,9,x+16.0,y+height-58.0,half,42.0)
+        rect(mut c,10,x+24.0+half,y+height-58.0,half,42.0)
+        rect(mut c,11,x+16.0,y+height-108.0,half,42.0)
+        rect(mut c,12,x+24.0+half,y+height-108.0,half,42.0)
+    }
+}
+
+// Only redraw controls when their state or exposed meter value changes.
+priv fn invalidate(mut c:[f32],s:[f32],resized:bool) {
+    let bits=s[1]+8.0*s[3]+16.0*s[4]+32.0*s[9]+64.0*s[10]+128.0*s[11]+256.0*c[0]+512.0*c[3]+1024.0*c[4]+2048.0*c[80]
+    let key=bits+1048576.0*c[95]+(if c[80]!=0.0 {c[32]*4096.0+c[83]*32768.0} else {0.0})
+    if resized || key!=c[28] || c[85]!=c[16] || c[86]!=c[87] {
+        c[85]=c[16];c[86]=c[87]
+        c[28]=key
+        c[19]=1.0
+        arrange(mut c,s)
+    }
+}

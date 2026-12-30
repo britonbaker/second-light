@@ -1,0 +1,138 @@
+namespace exposure
+
+fn toYuv(bytes:[u8],mut dst:[u8],w:u64,h:u64) {
+    for j in 0..(h/2) {
+        for i in 0..(w/2) {
+            let u=0i32;let v=0i32
+            let start=(2*j)*w+2*i
+            for k in [0u64,1,w,w+1] {
+                let at=(start+k)*4
+                let r=bytes[at+2].to_i32()
+                let g=bytes[at+1].to_i32()
+                let b=bytes[at].to_i32()
+                let l=11966*r+40254*g+4064*b
+                dst[start+k]=(16+((l+32768)>>16)).to_u8()
+                u+= -6596*r-22189*g+28785*b
+                v+=28785*r-26145*g-2640*b
+            }
+            let uv=w*h+j*w+2*i
+            dst[uv]=(128+((u+131072)>>18)).to_u8()
+            dst[uv+1]=(128+((v+131072)>>18)).to_u8()
+        }
+    }
+}
+
+
+// The usual half-frame shutter remains unchanged outside the discovery.
+// Sample the fast background crossing densely. Ease the shutter down while
+// the eyes are moving fastest and restore it after the cheek clears.
+@export("sample_count")
+pub fn sampleCount(index:u32)->u32 {
+    if (index>=210 && index<258) || (index>=306 && index<354) {21} else {3}
+}
+priv fn slide(a:f64,b:f64,t:f64)->f64 {
+    let u=std.num.clamp((t-a)/(b-a),0.0,1.0)
+    u*u*(3.0-2.0*u)
+}
+@export("shutter_time")
+pub fn shutterTime(index:u32,sample:u32)->f64 {
+    let count=sampleCount(index)
+    let centre=index.to_f64()+0.5
+    // The return follows 3.2 seconds (96 frames) later.
+    let at=if centre>=306.0 {centre-96.0} else {centre}
+    let close=slide(210.0,230.0,at)-slide(244.0,258.0,at)
+    // Keep the room, beam and camera on their original short shutter.
+    let angle=0.50-0.41*close
+    let offset=(sample.to_f64()+0.5)/count.to_f64()-0.5
+    (centre+angle*offset)/30.0
+}
+
+// A longer, symmetric shutter for the moving creature alone. The scene
+// clock is unchanged. Resample its articulated pose and contact shadow
+// before each depth test so no colour bleeds through the foreground.
+@export("actor_offset")
+pub fn actorOffset(index:u32,sample:u32)->f64 {
+    let count=sampleCount(index)
+    if count==3 {return 0.0}
+    let centre=index.to_f64()+0.5
+    let offset=(sample.to_f64()+0.5)/count.to_f64()-0.5
+    (centre+0.82*offset)/30.0-shutterTime(index,sample)
+}
+
+// The square edit keeps the measured 160-frame opening at 24 fps. Its
+// first pose per frame is already the reference exposure. Later shots
+// open a half-frame shutter. The creature's shutter is independent so
+// an involuntary wrist movement cannot smear the whole set.
+@export("square_samples")
+pub fn squareSamples(index:u32)->u32 {
+    if index<160 {return 1}
+    if squarePass(index) || (index>=253 && index<=331) || (index>=164 && index<187) || (index>=334 && index<366) {21} else {3}
+}
+priv fn squarePass(index:u32)->bool {
+    (index>=366 && index<384) || (index>=442 && index<461)
+}
+@export("square_time")
+pub fn squareTime(index:u32,sample:u32)->f64 {
+    let n=squareSamples(index)
+    let mid=index.to_f64()+0.5
+    let f=(sample.to_f64()+0.5)/n.to_f64()-0.5
+    let shutter=if squarePass(index) {0.156} else {0.50}
+    (mid+shutter*f)/24.0
+}
+@export("square_actor")
+pub fn squareActor(index:u32,sample:u32)->f64 {
+    if !squarePass(index) {return 0.0}
+    let f=(sample.to_f64()+0.5)/21.0-0.5
+    // A denser middle preserves the silhouette and the briefly visible
+    // eyes. The shutter still covers the same 28 ms of real 3D travel.
+    let at=f*(0.345+2.88855*f*f)
+    (index.to_f64()+0.5+0.704*at)/24.0-squareTime(index,sample)
+}
+
+// Integrate BGRA in approximate linear light. The longer integration
+// uses a soft shutter profile, with each subframe rendered in real 3D.
+@export("expose")
+pub fn expose(mut pixels:[u8],mut nv12:[u8])->u32 {
+    let tall=nv12.len()==640*1280*3/2
+    let square=nv12.len()==1024*1024*3/2
+    let w=if square {1024u64} else if tall {640u64} else {1280u64}
+    let h=if square {1024u64} else if tall {1280u64} else {720u64}
+    let size=w*h*4
+    if nv12.len()!=w*h*3/2 {return 0}
+    if pixels.len()==size && square {
+        toYuv(pixels,mut nv12,w,h)
+        return 1
+    }
+    if pixels.len()==size*3 {
+        for i in 0..size {
+            let a=pixels[i].to_f32()
+            let b=pixels[i+size].to_f32()
+            let c=pixels[i+2*size].to_f32()
+            pixels[i]=(((a*a+b*b+c*c)/3.0).sqrt()+0.5).to_u8()
+        }
+    } else if pixels.len()==size*21 {
+        let weights:[f32;21]=[0.0;21]
+        let sum=0.0f32
+        for j in 0..21u64 {
+            let d=(j.to_f32()-10.0)/10.0
+            weights[j]=1.0-0.81*d*d
+            sum+=weights[j]
+        }
+        // Block the reduction to read contiguous bytes of each sample.
+        let block:[f32;256]=[0.0;256]
+        for page in 0..(size/256) {
+            let begin=page*256
+            for i in 0..256u64 {block[i]=0.0}
+            for j in 0..21u64 {
+                let offset=begin+j*size
+                for i in 0..256u64 {
+                    let v=pixels[offset+i].to_f32()
+                    block[i]+=weights[j]*v*v
+                }
+            }
+            for i in 0..256u64 {pixels[begin+i]=((block[i]/sum).sqrt()+0.5).to_u8()}
+        }
+    } else {return 0}
+    toYuv(pixels[..size],mut nv12,w,h)
+    1
+}

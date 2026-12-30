@@ -1,0 +1,114 @@
+namespace shade
+
+// CPU implementations of the shader intrinsics. The Blood GPU compiler maps
+// these same typed calls to vector operations, methods and resource accesses.
+fn v4(x: f32, y: f32, z: f32, w: f32) -> V4 { V4 { x: x, y: y, z: z, w: w } }
+fn scale4(v: V4, f: f32) -> V4 { v4(v.x * f, v.y * f, v.z * f, v.w * f) }
+fn abs2(a: V2) -> V2 { v2(abs_f(a.x), abs_f(a.y)) }
+fn abs_f(a: f32) -> f32 { std.f32.abs(a) }
+fn abs_i(a: i32) -> i32 { if a < 0 { -a } else { a } }
+fn add2(a: V2, b: V2) -> V2 { v2(a.x + b.x, a.y + b.y) }
+fn add2f(a: V2, b: f32) -> V2 { v2(a.x + b, a.y + b) }
+fn add3(a: V3, b: V3) -> V3 { v3(a.x + b.x, a.y + b.y, a.z + b.z) }
+fn add3f(a: V3, b: f32) -> V3 { v3(a.x + b, a.y + b, a.z + b) }
+fn add4(a: V4, b: V4) -> V4 { v4(a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w) }
+fn box(a: A4, b: i32) -> V4 { a.items[b.to_u64()] }
+fn clamp(a: f32, b: f32, c: f32) -> f32 { min_f(max_f(a, b), c) }
+fn clamp3(a: V3, b: V3, c: V3) -> V3 { v3(clamp(a.x, b.x, c.x), clamp(a.y, b.y, c.y), clamp(a.z, b.z, c.z)) }
+fn column(a: M4, b: i32) -> V4 { a.cols[b.to_u64()] }
+fn compose(a: M4, b: M4) -> M4 { M4 { cols: [project(a, b.cols[0]), project(a, b.cols[1]), project(a, b.cols[2]), project(a, b.cols[3])] } }
+fn cos_f(a: f32) -> f32 { std.f32.cos(a) }
+fn dimensions(a: Texture) -> Dim { a.levels[0].size }
+fn distance2(a: V2, b: V2) -> f32 { length2(sub2(a, b)) }
+fn distance3(a: V3, b: V3) -> f32 { length3(sub3(a, b)) }
+fn div2f(a: V2, b: f32) -> V2 { v2(a.x / b, a.y / b) }
+fn div3(a: V3, b: V3) -> V3 { v3(a.x / b.x, a.y / b.y, a.z / b.z) }
+fn div3f(a: V3, b: f32) -> V3 { v3(a.x / b, a.y / b, a.z / b) }
+fn dot2(a: V2, b: V2) -> f32 { a.x * b.x + a.y * b.y }
+fn dot3(a: V3, b: V3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+fn either(a: PairBool) -> bool { a.x || a.y }
+fn exp_f(a: f32) -> f32 { std.f32.exp(a) }
+fn f_from_i(a: i32) -> f32 { a.to_f32() }
+fn f_from_u(a: u32) -> f32 { a.to_f32() }
+fn float_dims(a: Dim) -> V2 { v2(a.x.to_f32(), a.y.to_f32()) }
+fn floor2(a: V2) -> V2 { v2(floor_f(a.x), floor_f(a.y)) }
+fn floor_f(a: f32) -> f32 { std.f32.floor(a) }
+fn fract2(a: V2) -> V2 { v2(fract_f(a.x), fract_f(a.y)) }
+fn fract3(a: V3) -> V3 { v3(fract_f(a.x), fract_f(a.y), fract_f(a.z)) }
+fn fract_f(a: f32) -> f32 { a - floor_f(a) }
+fn grad_x(a: Frame, _b: V2) -> V2 { a.dx }
+fn grad_y(a: Frame, _b: V2) -> V2 { a.dy }
+fn greater2(a: V2, b: V2) -> PairBool { PairBool { x: a.x > b.x, y: a.y > b.y } }
+fn i_from_f(a: f32) -> i32 { a.to_i32() }
+fn join2ff(a: V2, b: f32, c: f32) -> V4 { v4(a.x, a.y, b, c) }
+fn join3f(a: V3, b: f32) -> V4 { v4(a.x, a.y, a.z, b) }
+fn lane(a: V3, b: i32) -> f32 { if b == 0 { a.x } else if b == 1 { a.y } else { a.z } }
+fn lane4(a: V4, b: i32) -> f32 { if b == 0 { a.x } else if b == 1 { a.y } else if b == 2 { a.z } else { a.w } }
+fn length2(a: V2) -> f32 { sqrt_f(dot2(a, a)) }
+fn length3(a: V3) -> f32 { sqrt_f(dot3(a, a)) }
+fn less2(a: V2, b: V2) -> PairBool { PairBool { x: a.x < b.x, y: a.y < b.y } }
+fn log2_f(a: f32) -> f32 { std.f32.log2(a) }
+fn make_flurry(a: V4, b: V2, c: V3, d: V4, e: V2) -> Flurry { Flurry { clip: a, uv: b, p: c, settings: d, focus: e } }
+fn make_full_vary(a: V4, b: V2) -> FullVary { FullVary { pixel: a, uv: b } }
+fn make_spark(a: V4, b: V2, c: V3, d: f32) -> Spark { Spark { clip: a, xy: b, world: c, amount: d } }
+fn make_vary(a: V4, b: V3, c: V3, d: V4, e: V4, f: u32, h: V3) -> Vary { Vary { pixel: a, pos: b, normal: c, uv: d, color: e, kind: f, local_pos: h } }
+fn mat2(a: f32, b: f32, c: f32, d: f32) -> M2 { M2 { a: v2(a, b), b: v2(c, d) } }
+fn max2(a: V2, b: V2) -> V2 { v2(max_f(a.x, b.x), max_f(a.y, b.y)) }
+fn max3(a: V3, b: V3) -> V3 { v3(max_f(a.x, b.x), max_f(a.y, b.y), max_f(a.z, b.z)) }
+fn max_f(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+fn min3(a: V3, b: V3) -> V3 { v3(min_f(a.x, b.x), min_f(a.y, b.y), min_f(a.z, b.z)) }
+fn min_f(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+fn mix(a: f32, b: f32, c: f32) -> f32 { a * (1.0 - c) + b * c }
+fn mix3(a: V3, b: V3, c: f32) -> V3 { add3(mul3f(a, 1.0 - c), mul3f(b, c)) }
+fn model(a: Models, b: i32) -> M4 { a.items[b.to_u64()] }
+fn model_u(a: Models, b: u32) -> M4 { a.items[b.to_u64()] }
+fn mul2(a: V2, b: V2) -> V2 { v2(a.x * b.x, a.y * b.y) }
+fn mul2f(a: V2, b: f32) -> V2 { v2(a.x * b, a.y * b) }
+fn mul3(a: V3, b: V3) -> V3 { v3(a.x * b.x, a.y * b.y, a.z * b.z) }
+fn mul3f(a: V3, b: f32) -> V3 { v3(a.x * b, a.y * b, a.z * b) }
+fn mulf2(a: f32, b: V2) -> V2 { v2(a * b.x, a * b.y) }
+fn mulf3(a: f32, b: V3) -> V3 { v3(a * b.x, a * b.y, a * b.z) }
+fn neg3(a: V3) -> V3 { v3(-a.x, -a.y, -a.z) }
+fn normalize3(a: V3) -> V3 { div3f(a, length3(a)) }
+fn particle(a: Falls, b: u32) -> Fall { a.items[b.to_u64()] }
+fn pow3(a: V3, b: V3) -> V3 { v3(pow_f(a.x, b.x), pow_f(a.y, b.y), pow_f(a.z, b.z)) }
+fn pow_f(a: f32, b: f32) -> f32 { std.f32.pow(a, b) }
+fn project(a: M4, b: V4) -> V4 {
+    let x = scale4(a.cols[0], b.x)
+    let y = scale4(a.cols[1], b.y)
+    let z = scale4(a.cols[2], b.z)
+    return add4(add4(add4(x, y), z), scale4(a.cols[3], b.w))
+}
+fn reflect3(a: V3, b: V3) -> V3 { sub3(a, mul3f(b, 2.0 * dot3(b, a))) }
+fn round_f(a: f32) -> f32 { std.f32.round_ties_even(a) }
+fn select(a: f32, b: f32, c: bool) -> f32 { if c { b } else { a } }
+fn select3(a: V3, b: V3, c: bool) -> V3 { if c { b } else { a } }
+fn select_i(a: i32, b: i32, c: bool) -> i32 { if c { b } else { a } }
+fn signum(a: f32) -> f32 { if a > 0.0 { 1.0 } else if a < 0.0 { -1.0 } else { 0.0 } }
+fn sin_f(a: f32) -> f32 { std.f32.sin(a) }
+fn smooth(a: f32, b: f32, c: f32) -> f32 {
+    let t = clamp((c - a) / (b - a), 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+}
+fn splat2(a: f32) -> V2 { v2(a, a) }
+fn splat3(a: f32) -> V3 { v3(a, a, a) }
+fn splat4(a: f32) -> V4 { v4(a, a, a, a) }
+fn sqrt_f(a: f32) -> f32 { std.f32.sqrt(a) }
+fn step_at(a: f32, b: f32) -> f32 { if b < a { 0.0 } else { 1.0 } }
+fn sub2(a: V2, b: V2) -> V2 { v2(a.x - b.x, a.y - b.y) }
+fn sub2f(a: V2, b: f32) -> V2 { v2(a.x - b, a.y - b) }
+fn sub3(a: V3, b: V3) -> V3 { v3(a.x - b.x, a.y - b.y, a.z - b.z) }
+fn sub3f(a: V3, b: f32) -> V3 { v3(a.x - b, a.y - b, a.z - b) }
+fn subf2(a: f32, b: V2) -> V2 { v2(a - b.x, a - b.y) }
+fn transform2(a: M2, b: V2) -> V2 { add2(mul2f(a.a, b.x), mul2f(a.b, b.y)) }
+fn u_from_f(a: f32) -> u32 { a.to_u32() }
+fn v2(a: f32, b: f32) -> V2 { V2 { x: a, y: b } }
+fn v3(a: f32, b: f32, c: f32) -> V3 { V3 { x: a, y: b, z: c } }
+fn xy3(a: V3) -> V2 { v2(a.x, a.y) }
+fn xy4(a: V4) -> V2 { v2(a.x, a.y) }
+fn xyx2(a: V2) -> V3 { v3(a.x, a.y, a.x) }
+fn xyz4(a: V4) -> V3 { v3(a.x, a.y, a.z) }
+fn xz3(a: V3) -> V2 { v2(a.x, a.z) }
+fn xz4(a: V4) -> V2 { v2(a.x, a.z) }
+fn yzx3(a: V3) -> V3 { v3(a.y, a.z, a.x) }
+fn zx3(a: V3) -> V2 { v2(a.z, a.x) }

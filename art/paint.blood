@@ -1,0 +1,60 @@
+namespace bake
+
+// RGB integers are written in display order and packed RGBA, red byte first.
+fn rgba(rgb:u32)->u32 {
+    0xff000000 | ((rgb&255)<<16) | (rgb&0xff00) | (rgb>>16)
+}
+fn over(bg:u32,fg:u32,ratio:f64)->u32 {
+    if ratio<=0.0 {return bg}
+    if ratio>=1.0 {return fg}
+    let w=(256.0*ratio+0.5).to_u32()
+    let v=256u32-w
+    let rb=(((bg&0xff00ff)*v+(fg&0xff00ff)*w+0x800080)>>8)&0xff00ff
+    let g=(((bg&0xff00)*v+(fg&0xff00)*w+0x8000)>>8)&0xff00
+    0xff000000|rb|g
+}
+fn stain(mut dst:[u32],w:u64,x:f64,y:f64,sx:f64,sy:f64,c:u32,a:f64) {
+    let endx=std.num.min((x+sx).ceil().to_u64(),w)
+    let endy=std.num.min((y+sy).ceil().to_u64(),dst.len()/w)
+    for j in y.to_u64()..endy {
+        let v=low(y+sy,j.to_f64()+1.0)-high(y,j.to_f64())
+        for i in x.to_u64()..endx {
+            let u=low(x+sx,i.to_f64()+1.0)-high(x,i.to_f64())
+            let k=j*w+i
+            dst[k]=over(dst[k],c,u*v*a)
+        }
+    }
+}
+fn stroke(mut dst:[u32],w:u64,x:f64,y:f64,xx:f64,yy:f64,r:f64,c:u32,alpha:f64) {
+    let dx=xx-x;let dy=yy-y
+    let length=high(0.0000001,dx*dx+dy*dy)
+    let left=high(0.0,low(x,xx)-r-1.0).to_u64()
+    let right=low(w.to_f64(),high(x,xx)+r+1.0).to_u64()
+    let top=high(0.0,low(y,yy)-r-1.0).to_u64()
+    let bottom=low((dst.len()/w).to_f64(),high(y,yy)+r+1.0).to_u64()
+    for j in top..bottom {
+        for i in left..right {
+            let a=i.to_f64()+0.5-x;let b=j.to_f64()+0.5-y
+            let t=clip((a*dx+b*dy)/length,0.0,1.0)
+            let u=a-t*dx;let v=b-t*dy
+            let weight=clip(0.5+r-(u*u+v*v).sqrt(),0.0,1.0)
+            let k=j*w+i
+            dst[k]=over(dst[k],c,weight*alpha)
+        }
+    }
+}
+fn wear(mut dst:[u32],mut seed:u32) {
+    for _ in 0..47000u64 {
+        let pale=random(mut seed)>0.48
+        let c=if pale {rgba(0xfaf3dc)} else {rgba(0x1b1008)}
+        let a:f64=if pale {106.0/255.0} else {148.0/255.0}
+        let x=random(mut seed)*768.0;let y=random(mut seed)*768.0
+        let sx=random(mut seed)*2.0;let sy=random(mut seed)*3.0
+        stain(mut dst,768,x,y,sx,sy,c,a)
+    }
+    for _ in 0..480u64 {
+        let x=random(mut seed)*768.0;let y=random(mut seed)*768.0
+        let xx=x+random(mut seed)*49.0-24.0;let yy=y+random(mut seed)*35.0
+        stroke(mut dst,768,x,y,xx,yy,0.5,rgba(0xfff9ec),135.0/255.0)
+    }
+}

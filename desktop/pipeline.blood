@@ -1,0 +1,108 @@
+namespace projection
+
+// Eight render pipelines. Auto layouts are specific to each entry point, so
+// the bind groups for the shadow and particle passes contain only what they use.
+fn makePipeline(g:[u64],id:u64,vs:std.ffi.CStr,nv:u64,fs:std.ffi.CStr,nf:u64)->u64 needs {Bg} {
+    let wide=id>=6
+    let module=if id<4 || wide {g[8]} else {g[9]}
+    let pipe:[u64;21]=[0;21]
+    pipe[5]=module;pipe[6]=vs.as_ptr();pipe[7]=nv
+    let attributes:[u64;16]=[0;16]
+    for k in 0..4u64 {
+        attributes[k*4+1]=31
+        attributes[k*4+2]=k*16
+        attributes[k*4+3]=k
+    }
+    let vertices:[u64;5]=[0,1,64,4,address(attributes)]
+    if id<=1 || wide {pipe[10]=1;pipe[11]=address(vertices)}
+    pipe[13]=4
+    pipe[14]=if id<2 || wide {0x300000001} else {0x100000001}
+    let depth:[u32;20]=[0,0,48,1,2,8,1,1,1,8,1,1,1,0,0,0,0,0,0,0]
+    if id==2 || id==3 {depth[3]=0}
+    if id==6 {depth[3]=0;depth[4]=3}
+    if id<4 || wide {pipe[16]=Bg.addr32(depth,0,0)}
+    pipe[18]=if id>0 && (id<4 || wide) {0xffffffff00000004} else {0xffffffff00000001}
+    let blend:[u64;3]=[0x200000001,0x100000002,0x200000002]
+    if id==3 || id==6 {
+        // RGB is premultiplied, alpha in the HDR target carries scene depth.
+        blend[1]=if wide {0x200000006} else {0x100000006}
+        blend[2]=0x200000001
+    }
+    let target:[u64;4]=[0,if id==5 {27} else {40},0,15]
+    if id==7 {target[3]=0}
+    if id==2 || id==3 || id==6 {target[2]=address(blend)}
+    let fragment:[u64;8]=[0,module,fs.as_ptr(),nf,0,0,1,address(target)]
+    if id!=0 {pipe[20]=address(fragment)}
+    Bg.pipeline(g[3],pipe)
+}
+
+fn bind(g:[u64],id:u64,slot:u32,entries:[u64])->u64 needs {Bg} {
+    let layout=Bg.layout(g[if id>=6 {81+id} else {64+id}],slot)
+    if layout==0 {return 0}
+    defer Bg.dropBindGroupLayout(layout)
+    let desc:[u64;6]=[0,0,0,layout,entries.len()/7,address(entries)]
+    Bg.bind(g[3],desc)
+}
+fn pipelines(mut g:[u64])->u8 needs {Bg} {
+    g[64]=makePipeline(g,0,c"depthVertex",11,c"",0)
+    g[65]=makePipeline(g,1,c"vertex",6,c"fragment",8)
+    g[66]=makePipeline(g,2,c"dust",4,c"mote",4)
+    g[67]=makePipeline(g,3,c"flurry",6,c"precipitate",11)
+    g[68]=makePipeline(g,4,c"screen",6,c"pyramid",7)
+    g[69]=makePipeline(g,5,c"screen",6,c"finish",6)
+    g[87]=makePipeline(g,6,c"wide_vertex",11,c"wide_fragment",13)
+    g[88]=makePipeline(g,7,c"wide_vertex",11,c"wide_mask",9)
+    if g[87]==0 || g[88]==0 {return 33}
+    let uniform:[u64;7]=[0,0,g[10],0,1664,0,0]
+    for i in 0..6u64 {
+        if g[64+i]==0 {return (34+i).to_u8()}
+        g[70+i]=bind(g,i,0,uniform)
+        if g[70+i]==0 {return (40+i).to_u8()}
+    }
+    g[89]=bind(g,6,0,uniform);g[90]=bind(g,7,0,uniform)
+    let tex:[u64;63]=[0;63]
+    for i in 0..8u64 {tex[7*i+1]=i}
+    tex[6]=g[40];tex[12]=g[60]
+    tex[20]=g[51];tex[27]=g[52];tex[34]=g[53];tex[41]=g[54]
+    tex[47]=g[61];tex[55]=g[55]
+    tex[57]=9;tex[62]=g[56]
+    g[77]=bind(g,1,1,tex)
+    g[78]=bind(g,2,1,tex[..14])
+    tex[15]=8;tex[16]=g[13];tex[18]=8400*32;tex[20]=0
+    tex[22]=9;tex[27]=g[56]
+    g[79]=bind(g,3,1,tex[..28])
+    g[91]=bind(g,6,1,tex[..21])
+    g[92]=bind(g,7,1,tex[14..21])
+    for i in 89..93u64 {if g[i]==0 {return 49}}
+    for i in 77..80u64 {if g[i]==0 {return (i-30).to_u8()}}
+    resizeBindings(mut g)
+}
+fn resizeBindings(mut g:[u64])->u8 needs {Bg} {
+    let tex:[u64;28]=[0;28]
+    for i in 0..4u64 {tex[7*i+1]=i}
+    tex[12]=g[62]
+    for i in 0..g[5] {
+        tex[6]=g[43+i]
+        g[80+i]=bind(g,4,1,tex[..14])
+    }
+    tex[6]=g[43];tex[15]=2;tex[16]=0;tex[18]=0
+    tex[20]=g[44+g[5]-3];tex[27]=g[44+g[5]-1]
+    g[86]=bind(g,5,1,tex[..28])
+    for i in 77..87u64 {if (i!=85 || g[5]==6) && g[i]==0 {return (i-30).to_u8()}}
+    0
+}
+
+fn resizeScene(mut g:[u64],w:u64,h:u64)->u8 needs {Bg} {
+    if g[6]==w && g[93]==h {return 0}
+    let _=Bg.poll(g[3],1,0)
+    for i in 80..87u64 {if g[i]!=0 {Bg.dropBindGroup(g[i]);g[i]=0}}
+    for i in 21..30u64 {
+        if g[i+20]!=0 {Bg.dropTextureView(g[i+20]);g[i+20]=0}
+        if g[i]!=0 {Bg.dropTexture(g[i]);g[i]=0}
+    }
+    g[6]=w;g[93]=h
+    surfaceSize(g)
+    let err=frameTargets(mut g)
+    if err!=0 {return err}
+    resizeBindings(mut g)
+}

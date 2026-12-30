@@ -1,0 +1,4 @@
+Wide (No. 1) is an original four-eyed We-Bots character.
+The Second Light model is built in Blood from proportions of the original
+design. The game generates its own surfaces, skin weights, lids and eyes.
+No external character file or sampled footstep recording is required.

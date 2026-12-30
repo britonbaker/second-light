@@ -1,0 +1,108 @@
+namespace shade
+
+// The baked plan is shared by the real snow surface and the exposed
+// asphalt. Outside the survey there is uninterrupted sky and no fixture.
+fn street_light(g: Frame, p: V2) -> V3 {
+    let q: V2 = add2(mul2f(p, 0.125), v2(0.56, 0.60))
+    if max_f(abs_f(q.x - 0.5), abs_f(q.y - 0.5)) >= 0.496 {
+        return v3(1.0, 0.0, 0.0)
+    }
+    let t: V4 = sample_lod(g.grip, q, 0.0)
+    let fade: f32 = smooth(0.413, 0.496, max_f(abs_f(q.x - 0.5), abs_f(q.y - 0.5)))
+    return mix3(v3(t.y, t.z, t.w), v3(1.0, 0.0, 0.0), fade)
+}
+
+fn sodium(energy: V3) -> V3 {
+    return add3(mul3f(v3(1.0, 0.476, 0.155), energy.y), mul3f(v3(0.46, 0.72, 1.0), energy.z))
+}
+
+fn crossings(q: V2) -> V2 {
+    return v2(select(q.x + 1.346, q.x - 1.57, q.x > 0.1), select(q.y + 2.163, q.y - 0.427, q.y > -0.868))
+}
+
+fn lane_paint(q: V2, d: V2) -> V3 {
+    let ix: f32 = min_f(abs_f(d.x), abs_f(d.y))
+    let iy: f32 = max_f(abs_f(d.x), abs_f(d.y))
+    let strip: f32 = select(q.x, q.y, abs_f(d.x) < abs_f(d.y))
+    let dash: f32 = smooth(0.17, 0.193, fract_f(strip * 3.57)) * (1.0 - smooth(0.73, 0.746, fract_f(strip * 3.57)))
+    let edge: f32 = 1.0 - smooth(0.002, 0.006, abs_f(ix - 0.186))
+    let yellow: f32 = (1.0 - smooth(0.0027, 0.0071, ix)) * dash
+    let outside: f32 = smooth(0.438, 0.45, iy)
+    let zebra: f32 = smooth(0.279, 0.285, iy) * (1.0 - smooth(0.375, 0.382, iy)) * (1.0 - smooth(0.214, 0.22, ix))
+    let paint: f32 = 1.0 - smooth(0.207, 0.296, abs_f(fract_f(18.1 * ix) - 0.5))
+    let stop: f32 = (1.0 - smooth(0.005, 0.011, abs_f(iy - 0.423))) * (1.0 - smooth(0.162, 0.167, ix))
+    let white: f32 = 0.54 * edge * outside + 0.74 * zebra * paint + 0.49 * stop
+    return add3(mul3f(v3(0.58, 0.369, 0.125), outside * yellow), mul3f(v3(0.243, 0.261, 0.297), white))
+}
+
+fn wheel_glow(g: Frame, q: V2) -> V3 {
+    let w: V2 = sub2(q, xz4(column(model(g.u.model, 7), 3)))
+    let glow: f32 = exp_f(-3.9 * length2(mul2(w, v2(0.97, 1.35))))
+    return mul3f(v3(0.454, 0.184, 0.043), glow)
+}
+
+// Headlight beams travel with the car's local axes. The long reflected
+// highlights are broken by patches of meltwater and cross the paint.
+fn road_traffic(g: Frame, p: V3, sight: V2, wet: f32) -> V4 {
+    let lamps: V3 = splat3(0.0)
+    let contact: f32 = 1.0
+    for i in 0i32..6i32 {
+        let id: i32 = select_i(i + 3, i + 4, i >= 4)
+        let car: M4 = model(g.u.model, id)
+        let delta: V3 = sub3(p, xyz4(column(car, 3)))
+        if dot3(delta, delta) < 0.81 {
+            let x: f32 = dot3(delta, xyz4(column(car, 0)))
+            let z: f32 = dot3(delta, xyz4(column(car, 2)))
+            let outside: V2 = max2(splat2(0.0), sub2(abs2(v2(x, z)), v2(0.075, 0.033)))
+            contact = contact * (1.0 - 0.951 * exp_f(-1517.0 * dot2(outside, outside)))
+            let forward: f32 = select(-1.0, 1.0, x >= 0.0)
+            let ahead: f32 = max_f(0.0, abs_f(x) - 0.087)
+            let width: f32 = 0.012 + ahead * 0.225
+            let cone_pow: f32 = exp_f(-sq((abs_f(z) - 0.025) / width)) * smooth(0.078, 0.111, abs_f(x))
+            let spot: V3 = select3(v3(1.0, 0.030, 0.005), v3(1.0, 0.762, 0.472), x > 0.0)
+            let wide: f32 = exp_f(-ahead * select(12.91, 4.74, x > 0.0))
+            let tail: V2 = sub2(xz3(delta), mul2f(xz4(column(car, 0)), forward * 0.088))
+            let along: f32 = dot2(tail, sight)
+            let skew: f32 = abs_f(dot2(tail, v2(sight.y, -sight.x)))
+            let streak: f32 = exp_f(-5.4 * abs_f(along) - 47.0 * skew) * smooth(-0.04, 0.04, along)
+            let gain: f32 = 0.29 * wide * cone_pow + wet * (0.95 * streak + 0.21 * wide * cone_pow)
+            lamps = add3(lamps, mul3f(spot, gain))
+        }
+    }
+    return join3f(lamps, contact)
+}
+
+fn roads(g: Frame, p: V3) -> V3 {
+    let q: V2 = xz3(p)
+    let d: V2 = crossings(q)
+    let dist: f32 = min_f(abs_f(d.x), abs_f(d.y))
+    let deck: V3 = street_light(g, q)
+    let sidewalk: f32 = smooth(0.248, 0.260, dist)
+    let t: V2 = abs2(sub2f(fract2(mul2f(q, 11.58)), 0.5))
+    let joint: f32 = smooth(0.454, 0.493, max_f(t.x, t.y))
+    let stone: V3 = mul3f(v3(0.083, 0.091, 0.105), (0.77 + 0.42 * noise2(mul2f(q, 45.0))) * (1.0 - 0.44 * joint))
+    let eye: V3 = normalize3(sub3(xyz4(g.u.eye), p))
+    let tangent: V2 = div2f(xz3(eye), max_f(0.01, length2(xz3(eye))))
+    let across: V2 = v2(tangent.y, -tangent.x)
+    let skid: V2 = v2(q.x * 47.0 - 17.0 * q.y, 21.0 * q.x + 65.0 * q.y)
+    let crack: f32 = 0.55 * noise2(skid) + 0.45 * noise2(mul2f(q, 118.0))
+    let grain: f32 = noise2(mul2f(q, 132.0))
+    let melt: f32 = noise2(mul2(q, v2(5.0, 6.3)))
+    let tracks: f32 = 1.0 - smooth(0.008, 0.036, abs_f(abs_f(dist - 0.115) - 0.032))
+    let wet: f32 = sat(0.067 + 0.73 * melt + 0.38 * (crack - 0.44) + 0.22 * tracks - 0.09 * grain)
+    let gutter: f32 = 1.0 - smooth(0.0012, 0.009, abs_f(dist - 0.235))
+    let street: V3 = mul3f(v3(0.0184, 0.0288, 0.046), (0.87 + 0.63 * grain) * (1.0 - 0.62 * wet) + 0.44 * gutter)
+    street = add3(street, mul3f(lane_paint(q, d), 0.52 + 0.53 * grain - 0.43 * tracks))
+    let result: V3 = mul3f(mix3(street, stone, sidewalk), 0.147 + 0.83 * deck.x)
+    let pool: V3 = sodium(deck)
+    let tint: V3 = add3(pool, wheel_glow(g, q))
+    let traffic: V4 = road_traffic(g, p, tangent, wet)
+    let at: V2 = sub2(q, mul2f(tangent, 0.27 + 0.153 * crack))
+    let light: V3 = sodium(street_light(g, add2(at, mul2f(across, 0.056 * (grain - 0.5)))))
+    let road_sheen: f32 = wet * wet * (1.0 - sidewalk) * (1.0 - 0.85 * eye.y)
+    let mirror: V3 = mul3f(light, road_sheen * (0.235 + 0.34 * crack))
+    let caustic: f32 = 0.022 + 0.068 * wet + 0.103 * sidewalk
+    result = add3(add3(result, mul3f(tint, caustic)), mirror)
+    result = mul3f(add3(result, xyz4(traffic)), traffic.w)
+    return result
+}

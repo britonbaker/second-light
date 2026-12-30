@@ -1,0 +1,90 @@
+namespace shade
+
+// Each globe carries its own local normal, so the iris turns independently
+// of the reflection of the lamp on the curved, wet surface.
+fn wide_eye(v: Vary, n: V3, sight: V3, l: V3) -> V3 {
+    let axis: V3 = normalize3(v.local_pos)
+    let id: f32 = v.color.w
+    let radius: f32 = select(select(0.488, 0.514, id > 1.5), select(0.571, 0.607, id > 3.5), id > 2.5)
+    let rr: f32 = length2(xy3(axis)) / radius
+    let r: f32 = select(3.0, rr, axis.z > 0.0)
+    let a: V2 = div2f(xy3(axis), max_f(0.012, length2(xy3(axis))))
+    let fibers: f32 = noise2(add2f(mul2f(a, 26.0), r * 1.7))
+    let amber: f32 = sat(0.24 + 0.51 * fibers - 0.32 * axis.y + 0.22 * sin_f(16.0 * r))
+    let gold: V3 = mix3(v3(0.123, 0.023, 0.004), v3(0.94, 0.45, 0.089), amber)
+    let iris: V3 = mix3(gold, v3(0.047, 0.011, 0.004), smooth(0.79, 0.99, r))
+    let pupil: V3 = mix3(v3(0.0028, 0.0012, 0.002), iris, smooth(0.54, 0.59, r))
+    let edge: f32 = smooth(0.28, 0.94, abs_f(axis.y) + abs_f(axis.x) * 0.50)
+    let white: V3 = mix3(v3(0.91, 0.835, 0.648), v3(0.48, 0.192, 0.101), edge)
+    let paint: V3 = mix3(pupil, white, smooth(0.99, 1.05, r))
+    let lid: f32 = 1.0 - 0.64 * smooth(0.16, 0.64, axis.y) - 0.36 * smooth(0.24, 0.59, -axis.y)
+    let gloss: f32 = sat(dot3(n, normalize3(add3(l, sight))))
+    let spot: f32 = 1.46 * pow_f(gloss, 923.0) + 0.064 * pow_f(gloss, 77.0)
+    let bounce: f32 = pow_f(sat(dot3(n, normalize3(add3(sight, v3(-0.58, 0.41, 0.36))))), 312.0)
+    let body: V3 = mul3f(paint, (0.091 + 0.74 * sat(dot3(n, l))) * lid)
+    return add3(add3(body, mul3f(v3(0.64, 0.79, 1.0), 0.37 * bounce)), mul3f(v3(1.0, 0.97, 0.81), spot))
+}
+
+// The original brick red, with deeper folds around the mouth and eyelids.
+// Keep fine grain anchored to the rest surface as the lower body bunches.
+fn wide_skin(v: Vary, n: V3, sight: V3, l: V3) -> V3 {
+    let rest: V3 = v.local_pos
+    let uv: V2 = v2(rest.x + 0.30 * rest.z, rest.y - 0.43 * rest.z)
+    let pore: f32 = noise2(mul2f(uv, 16.2))
+    let mottled: f32 = noise2(mul2f(uv, 1.84))
+    let shade: f32 = sat(0.55 * mottled + 0.15 * pore + 0.65 * v.color.z)
+    let skin: V3 = mix3(v3(0.52, 0.036, 0.055), v3(0.222, 0.008, 0.020), shade)
+    let lip: f32 = smooth(0.015, 0.72, v.color.y)
+    let base: V3 = mix3(skin, v3(0.022, 0.0008, 0.0023), lip)
+    let wrap: f32 = sat(0.175 + 0.825 * dot3(l, n))
+    let diffuse: f32 = (0.067 + 0.866 * wrap * wrap + 0.052 * sat(n.y)) * sq(v.color.x)
+    let grain: f32 = 0.899 + 0.202 * pore
+    let velvet: f32 = pow_f(1.0 - sat(dot3(sight, n)), 3.0)
+    let spec: f32 = pow_f(sat(dot3(n, normalize3(add3(l, sight)))), 32.0)
+    let edge: V3 = mul3f(v3(0.145, 0.037, 0.058), velvet * (0.14 + 0.66 * wrap))
+    let oil: V3 = mul3f(v3(0.093, 0.065, 0.052), spec * (0.25 + 0.35 * pore) * sq(v.color.x))
+    return add3(mul3f(base, diffuse * grain), mul3f(add3(oil, edge), 1.0 - lip))
+}
+
+// Only the depth buffer is enabled for this entry point.
+fn wide_mask(v: Vary) -> V4 {
+    return v.color
+}
+
+// Premultiplied coverage feathers the reveal in linear light. The original
+// room depth stays in HDR alpha for the lamp haze. The hardware depth
+// buffer still handles the four eyeballs, eyelids and the set as solids.
+fn wide_fragment(g: Frame, v: Vary) -> V4 {
+    let p: V3 = v.pos
+    let penumbra: f32 = (angular(g, p) - g.u.axis.w) / (1.0 - g.u.axis.w)
+    if g.u.options.x != 4.0 || penumbra <= 0.30 {
+        return killed()
+    }
+    let n: V3 = normalize3(v.normal)
+    // The projected film loses focus before the end of the beam.
+    // Use the same angular mask and let the lit skin carry farther.
+    let m: f32 = g.u.lamp.w * (1.0 - smooth(13.25, 17.64, distance3(p, xyz4(g.u.lamp))))
+    let sight: V3 = normalize3(sub3(xyz4(g.u.eye), p))
+    let l: V3 = normalize3(sub3(xyz4(g.u.lamp), p))
+    let exposed: f32 = m * box(g.u.box_center, 3).w
+    let cover: f32 = smooth(0.30, 0.50, penumbra) * smooth(0.079, 0.50, exposed)
+    if cover < 0.015 {
+        return killed()
+    }
+    let ink: V3 = splat3(0.0)
+    if v.color.w > 0.5 {
+        ink = wide_eye(v, n, sight, l)
+    } else {
+        ink = wide_skin(v, n, sight, l)
+    }
+    // A cast shadow darkens the skin. It cannot cut holes through it.
+    // Light reflected by the tiles falls off toward the contact patch.
+    let direct: f32 = shadow_sample(g, p, n, 6.4)
+    let fill: f32 = 0.13 + 0.18 * smooth(0.0, 0.89, p.y)
+    let reach: f32 = (0.36 + 0.64 * smooth(0.02, 0.82, penumbra)) * (0.35 + 0.39 * m)
+    let energy: f32 = reach * mix(fill, 1.0, direct)
+    if g.u.eye.w < 0.0 && v.color.w > 0.5 {
+        ink = mul3f(ink, 1.36)
+    }
+    return join3f(mul3f(ink, cover * energy), cover)
+}

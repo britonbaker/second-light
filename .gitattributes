@@ -1,0 +1,6 @@
+* text=auto eol=lf
+*.mp4 binary
+*.ttf binary
+*.jpg binary
+*.lz4 binary
+assets/*.wgsl linguist-generated=true

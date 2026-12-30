@@ -1,0 +1,42 @@
+namespace projection
+
+// Most-significant bit first. Keep fewer than 32 pending bits between
+// calls, so each append takes at most one four-byte store.
+struct BitSink {
+    bytes:Vec<u8>
+    word:u64
+    n:u64
+}
+fn bitSink(capacity:u64)->BitSink {
+    BitSink {bytes:Vec.with_capacity(capacity),word:0,n:0}
+}
+fn bits(mut b:BitSink,width:u64,value:u32) {
+    b.word=(b.word<<width) | value.to_u64()
+    b.n+=width
+    if b.n>=32 {
+        b.n-=32
+        b.bytes.push_u32_be(((b.word>>b.n)&0xffffffff).to_u32())
+    }
+}
+fn usedBits(b:BitSink)->u64 {b.bytes.len()*8+b.n}
+fn finishBits(mut b:BitSink) {
+    if b.n%8!=0 {bits(mut b,8-b.n%8,0)}
+    while b.n>0 {
+        b.n-=8
+        b.bytes.push(((b.word>>b.n)&255).to_u8())
+    }
+    b.word=0
+}
+fn codeword(mut b:BitSink,symbol:u32) {
+    bits(mut b,(symbol>>24).to_u64(),symbol&0xffffff)
+}
+fn codeSize(symbol:u32)->u32 {symbol>>24}
+fn ue(mut b:BitSink,value:u32) {
+    let code=value+1
+    let width=32u32-code.leading_zeros()
+    if width>16 {bits(mut b,width.to_u64()-1,0);bits(mut b,width.to_u64(),code)}
+    else {bits(mut b,(width*2-1).to_u64(),code)}
+}
+fn se(mut b:BitSink,value:i32) {
+    ue(mut b,if value>0 {(value*2-1).to_u32()} else {(-value*2).to_u32()})
+}

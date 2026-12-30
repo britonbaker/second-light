@@ -1,0 +1,237 @@
+namespace projection
+
+// The survey camera is fixed for the full 160-frame plate. Its rays and
+// the recovered light track use a 720-unit image plane, independent of
+// output resolution. The chart, guide and depth map share this origin.
+priv const SURVEY_EYE:[f32;3]=[2.23751638,5.97140213,6.45698957]
+priv const SURVEY_BACK:[f32;3]=[0.35087723,0.58964782,0.72746177]
+priv const SLIDE_AXIS:[f32;3]=[0.32360995,-0.62442343,-0.7108952]
+priv const TABLE_LENS:f32=2.836598
+priv fn trackOrigin(t:f32)->[f32;3] {
+    let k=std.num.clamp(t*24.0,0.0,159.0).to_u64()
+    let pixel=LAMP_TRACK[k]
+    let right=unit([SURVEY_BACK[2],0.0,-SURVEY_BACK[0]])
+    let up=cross(SURVEY_BACK,right)
+    let x=(pixel[0]-360.0)/1021.17527
+    let y=(360.0-pixel[1])/1021.17527
+    let p=SURVEY_EYE
+    for j in 0..3u64 {p[j]+=6.38*(x*right[j]+y*up[j]-SURVEY_BACK[j])}
+    p
+}
+priv fn travel3(a:[f32;3],b:[f32;3],w:f32)->[f32;3] {
+    [a[0]+w*(b[0]-a[0]),a[1]+w*(b[1]-a[1]),a[2]+w*(b[2]-a[2])]
+}
+priv fn sightLine(at:[f32;3],to:[f32;3])->[f32;3] {
+    unit([to[0]-at[0],to[1]-at[1],to[2]-at[2]])
+}
+// The sedan and taxi centres travel along the tyre paths in banks.blood.
+// Velocities are in city units (25 metres) per second. The same timing
+// is used in the close-up and the handheld inspection.
+priv fn districtCars(mut g:[f32],t:f32) {
+    let z:[f32;3]=[0.0,0.0,1.0]
+    model(mut g,3,[-3.329+t*0.617,0.0,-2.048],z,0.0,1.0)
+    model(mut g,4,[1.844-t*0.576,0.0,-2.278],[0.0,0.0,-1.0],0.0,1.0)
+    model(mut g,5,[-1.461,0.0,-4.45+t*0.631],[-1.0,0.0,0.0],0.0,1.0)
+    model(mut g,6,[1.685,0.0,1.56-t*0.64],[1.0,0.0,0.0],0.0,1.0)
+    model(mut g,8,[0.58-t*0.609,0.0,0.312],[0.0,0.0,-1.0],0.0,1.0)
+    model(mut g,9,[-2.99+t*0.644,0.0,0.542],z,0.0,1.0)
+    if t>9.0 {
+        let ids=[3u64,4,5,6,8,9]
+        let speed=[0.617f32,0.576,0.631,0.64,0.609,0.644]
+        for i in 0..6u64 {
+            let index=104+16*ids[i]+if i==2 || i==3 {14u64} else {12u64}
+            let distance=27.0*speed[i]
+            let x=g[index]
+            g[index]=x-(x/distance+0.5).floor()*distance
+        }
+    }
+}
+fn stageTraffic(mut g:[f32],t:f32) {
+    let hub:[f32;3]=[-0.542,0.356,1.009]
+    let normal=unit([0.557214,0.672356,-0.487289])
+    let scale:f32=0.925
+    if g[60]==2.0 {
+        // The wheel stands upright on its platform. The grey torus keeps
+        // the original independent transform at the edge of the beam.
+        scale=0.727
+        normal=unit([-0.201,0.0,0.9796])
+    }
+    model(mut g,7,hub,normal,0.0,scale)
+    let time=t-SNOW_AT
+    let angle=0.284*time
+    model(mut g,2,hub,normal,-angle,scale)
+    let h=unit([normal[2],0.0,-normal[0]])
+    let v=cross(normal,h)
+    for i in 0..8u64 {
+        let a=i.to_f32()*0.785398163+angle
+        let p=hub
+        for j in 0..3u64 {p[j]+=scale*(0.42*(a.sin()*h[j]+a.cos()*v[j])+0.108*normal[j])}
+        model(mut g,10+i,p,unit([normal[0],0.0,normal[2]]),0.0,scale)
+    }
+    districtCars(mut g,time)
+}
+
+// The slide keeps its own carriage. Hold the final measured mark while
+// the new beam meets it, then drift toward the side of the bench.
+// Entering manual play before pickup never teleports the slide to the pointer.
+priv fn slidePosition(t:f32,p:Player)->[f32;3] {
+    let start=trackOrigin(if p.held {p.grip[0]} else {t})
+    let pos=travel3(start,trackOrigin(LIFT_AT),driftTo(t,LIFT_AT,7.87))
+    let east=driftTo(t,7.54,9.91)
+    let turn=driftTo(t,9.89,11.83)
+    let out=driftTo(t,12.34,14.39)
+    pos[0]+=1.39*east-0.37*turn+0.82*out
+    pos[1]+=0.14*east+0.12*turn-0.21*out
+    pos[2]+=0.32*east-0.78*turn+0.92*out
+    pos
+}
+
+priv fn tabletop(mut g:[f32],t:f32,side:f32,actorOffset:f32) {
+    let pose:[f32;24]=[0.0;24]
+    g[103]=1.0
+    tableCamera(mut g,mut pose,t,side,actorOffset,player(0,1))
+}
+
+// The square recorder and the interactive player share this rig. Keep
+// its optical centre and extend the long dimension at other aspect ratios.
+priv fn tableCamera(mut g:[f32],mut pose:[f32],t:f32,side:f32,actorOffset:f32,p:Player) {
+    let s:[f32;24]=[0.0;24]
+    let aspect=if g[103]>=0.125 && g[103]<=8.0 {g[103]} else {1.0}
+    let portrait=ramp(1.0,0.58,aspect)
+    let sx=(1.0+0.089*portrait+0.058*ramp(1.0,1.78,aspect))/std.num.max(1.0,aspect)
+    let sy=sx*aspect
+    let lift=driftTo(t,LIFT_AT,7.74)
+    let follow=driftTo(t,6.83,8.62)
+    let approach=driftTo(t,10.69,12.64)
+    let inspect=driftTo(t,13.40,14.76)
+    let flinch=driftTo(t,NOTICE_AT,NOTICE_AT+0.23)
+    let search=driftTo(t,NOTICE_AT+0.16,NOTICE_AT+0.71)
+    let quiet=driftTo(t,16.01,17.68)
+    let returning=driftTo(t,17.99,18.64)
+    let rest=driftTo(t,19.14,20.22)
+    let shock=twitch(t,NOTICE_AT+0.021,33.6,8.4)
+    let startled=twitch(t,15.57,31.4,7.2)-twitch(t,18.77,33.1,6.8)
+    let flick=driftTo(t,15.54,15.90)-driftTo(t,15.97,16.83)
+    let recoil=driftTo(t,18.72,19.07)-driftTo(t,19.12,19.9)
+    let look=search-quiet+returning-rest
+    let tremor=lift*(0.0063*(t*4.92).sin()+0.0039*(t*12.11).cos()+0.002*(t*20.71).sin())
+    let pan=0.449412606-0.030*follow+0.088*approach-0.345*inspect-0.038*look+0.053*flick-0.043*recoil+0.007*shock+p.orbit
+    let el=0.630622722-0.043*follow-0.035*approach-0.266*inspect-0.061*look+0.014*shock+0.006*startled+tremor*0.23+p.tilt
+    let back:[f32;3]=[pan.sin()*el.cos(),el.sin(),pan.cos()*el.cos()]
+    let right=unit([back[2],0.0,-back[0]])
+    let up=cross(back,right)
+    let range=9.5-0.451*follow-2.28*approach-2.46*inspect+0.67*flinch+1.58*look
+    let focus:[f32;3]=[-1.09581726+0.241*follow+0.141*approach-1.135*inspect+0.465*look+0.71*flick-0.76*recoil,0.36974784+0.048*approach+0.094*inspect+0.291*look+0.051*shock,-0.4538972-0.061*follow+0.615*approach-0.217*inspect-1.263*look]
+    let eye=SURVEY_EYE
+    if t>LIFT_AT || p.orbit!=0.0 || p.tilt!=0.0 {
+        for j in 0..3u64 {eye[j]=focus[j]+back[j]*range}
+    }
+    let sweep=driftTo(t,7.49,8.19)
+    let backtrack=driftTo(t,8.69,10.05)
+    let snowPan=driftTo(t,10.86,12.58)
+    let hand=driftTo(t,13.69,14.66)
+    let curb=driftTo(t,12.53,13.66)-driftTo(t,13.99,14.61)
+    let marquee=driftTo(t,11.55,12.28)-driftTo(t,12.84,13.47)
+    let see=driftTo(t,15.07,15.45)-driftTo(t,16.01,16.98)
+    let listen=driftTo(t,18.08,18.63)-driftTo(t,19.11,19.98)
+    let followRun=driftTo(t,15.55,15.96)-driftTo(t,16.01,16.92)
+    let followBack=driftTo(t,18.73,19.13)-driftTo(t,19.19,19.98)
+    let air=driftTo(t,14.79,14.98)-driftTo(t,15.03,15.41)
+    s[0]= -0.37-1.516*sweep+2.10*backtrack-1.246*snowPan-1.067*hand+0.36*air+0.05*see+1.49*listen+3.12*followRun-4.00*followBack+0.11*shock+0.24*startled+6.0*tremor
+    s[1]=0.14+0.302*sweep-0.192*backtrack+0.064*snowPan+0.229*hand+0.39*air+0.374*(see+listen)+0.18*shock+0.225*startled+0.017*(t*3.9).cos()
+    s[2]=0.51-0.79*sweep-0.455*backtrack+1.123*snowPan-0.37*hand-5.68*(see+listen)+0.27*air
+    s[0]+=1.061*curb-0.275*marquee
+    s[1]+=0.166*marquee
+    s[2]-=0.336*curb
+    s[3]=0.538+0.022*(t*3.2).sin()+0.038*backtrack-0.109*approach-0.081*inspect+0.115*look+0.036*air-0.042*shock+0.018*startled
+    s[4]= -0.593-0.026*(t*2.96).cos()+0.048*hand+0.028*approach+0.19*air+0.07*shock+0.071*startled
+    s[6]=1.0
+    s[7]=if t<MAP_AT+0.06 {5.0} else if t<SNOW_AT+0.06 {7.0} else if t<TILE_AT+0.06 {6.0} else {4.0}
+    s[8]=t*motion.TAU/9.0
+    s[9]=pan;s[10]=el;s[11]= -0.36+0.055*(t*2.81).sin()+0.158*air+0.11*startled
+    s[15]=range;s[5]=range-3.47;s[22]=0.923879533
+    for j in 0..3u64 {s[12+j]=focus[j]}
+    let elapsed=if !p.held {t-NOTICE_AT+actorOffset} else if p.noticed {runTime(p.react,p.route)} else {-STARTLE}
+    let traffic=if p.held {p.worldTime} else {t}
+    let intended=[s[0],s[1],s[2]]
+    let transfer=if p.held {driftTo(p.grip[1],0.0,0.155)} else {0.0f32}
+    let directing=p.held && p.grip[2]>0.5 && !p.carried
+    if p.held {
+        s[7]=p.world.to_f32()
+        s[8]=traffic*motion.TAU/9.0
+        if !directing {for j in 0..3u64 {s[j]=intended[j]+transfer*(pose[16+j]-intended[j])}}
+        if p.pressAge<0.55 {pressLamp(mut s,p.pressAge)}
+        if p.noticed {
+            if p.react<1.42 && !p.carried && !directing {surprise(mut s,p.react)}
+            let age=passAge(elapsed)
+            if age>PASS_CENTRE+0.08 && age<1.80 {
+                let seed=if p.react>=RETURN_AFTER+MIN_INTERVAL {p.route+1} else {0u32}
+                // A handoff during a filmed reflex already includes the
+                // wrist offset. Ease into the physical reflex, never double it.
+                let base=s
+                startledGrip(mut s,age,heading(elapsed),seed)
+                // With this wider film lens the wrist itself rises
+                // almost as far as a close aim. Let the beam lead it.
+                s[1]+=2.13*(1.0-aimScale(base))*(s[4]-base[4])
+                for j in 0..12u64 {s[j]=base[j]+transfer*(s[j]-base[j])}
+            }
+        }
+    } else {
+        pressLamp(mut s,t-MAP_AT)
+        pressLamp(mut s,t-SNOW_AT)
+        pressLamp(mut s,t-TILE_AT)
+    }
+    // A tall screen has more foreground. Keep the emitter and red
+    // switch inside the lower corner, with the barrel leaving the frame.
+    s[3]-=0.055*portrait
+    s[4]-=0.186*portrait
+    if p.off {s[6]=0.0}
+    g[103]=1.0
+    let _=stage(mut g,s,side,1,0.0,0.0)
+    let lens:[f32;3]=[0.0;3]
+    let reach=3.82-0.34*approach-0.92*inspect+0.18*flinch+0.32*look
+    for j in 0..3u64 {lens[j]=eye[j]+reach*((s[3]*right[j]+s[4]*up[j])/TABLE_LENS-back[j])}
+    // The spring acts on both the beam and the object holding it.
+    lens[1]+=0.024*twitch(t,7.68,19.3,7.2)
+    let aim=sightLine(lens,[s[0],s[1],s[2]])
+    // The beam is a rigid child of the physical lens, including its whole
+    // lifting arc. Never interpolate the origin or axis between emitters.
+    let mount:[f32;3]=[lens[0]-0.602*aim[0],lens[1]-0.602*aim[1],lens[2]-0.602*aim[2]]
+    let grip=travel3([-1.174,0.195,2.439],mount,lift)
+    let arc=4.0*lift*(1.0-lift)
+    grip[1]+=0.56*arc
+    grip[0]+=0.122*arc
+    let rear=unit(travel3(unit([-0.69,-0.076,0.72]),[-aim[0],-aim[1],-aim[2]],driftTo(t,6.81,7.61)))
+    let roll= -0.982+lift*(0.982+s[11])+arc*0.146+0.078*twitch(t,7.72,21.8,7.2)
+    model(mut g,1,grip,rear,roll,4.3)
+    let lamp=[grip[0]-0.602*rear[0],grip[1]-0.602*rear[1],grip[2]-0.602*rear[2]]
+    let axis=[-rear[0],-rear[1],-rear[2]]
+    let projector=slidePosition(t,p)
+    basis(mut g,400,projector,[-SLIDE_AXIS[0],-SLIDE_AXIS[1],-SLIDE_AXIS[2]],1.83)
+    for j in 0..3u64 {g[392+j]=projector[j];g[396+j]=SLIDE_AXIS[j]}
+    g[395]=1.0;g[399]=0.923879533
+    // Save a point on the actual projected ray for the first manual
+    // sample. Never write a recoil into the operator's spring velocity.
+    for j in 0..16u64 {pose[j]=s[j]}
+    pose[22]=s[22];pose[23]=s[23]
+    if !p.held || directing {
+        for j in 0..3u64 {pose[j]=intended[j]}
+    }
+    basis(mut g,0,eye,back,TABLE_LENS)
+    if aspect!=1.0 {
+        for j in 0..4u64 {
+            g[j*4]*=sx;g[j*4+1]*=sy
+            g[32+j]/=sx;g[36+j]/=sy
+        }
+    }
+    basis(mut g,16,lamp,[-axis[0],-axis[1],-axis[2]],1.83)
+    for j in 0..3u64 {g[48+j]=eye[j];g[52+j]=lamp[j];g[56+j]=axis[j]}
+    g[51]= -1.0
+    g[59]=0.967379533
+    g[83]=t;g[87]=std.num.max(0.0,t-NOTICE_AT+STARTLE);g[91]=lift
+    if p.held {g[87]=if p.noticed {STARTLE+std.num.min(SETTLED,p.react)} else {0.0}}
+    g[95]=sx*TABLE_LENS/4.331475874;g[99]=sy*TABLE_LENS/4.331475874
+    g[103]=aspect
+    stageTraffic(mut g,traffic)
+    blockCrossing(mut g,elapsed)
+}

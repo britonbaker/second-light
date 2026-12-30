@@ -1,0 +1,42 @@
+namespace bake
+
+test "Both generated faces have the canonical sfnt whole-file checksum" {
+    assert sfSum(sfnt(false))==0xb1b0afba
+    assert sfSum(sfnt(true))==0xb1b0afba
+}
+
+test "Only the thumb cap is red and the black housing is unmarked" {
+    let m=empty()
+    torch(mut m)
+    let cap=0u64
+    let housing=0u64
+    let cordPoints=0u64
+    for i in 0..m.v.len()/16 {
+        let k=i*16
+        let mat=m.v[k+3]
+        let r=m.v[k+12];let g=m.v[k+13];let b=m.v[k+14]
+        if mat==7.0 {
+            assert r>0.5 && g<0.02 && b<0.02
+            let h= -0.6*m.v[k]+0.8*m.v[k+1]
+            assert h>0.032 && h<0.041
+            cap+=1
+        } else {
+            assert mat==4.0 || mat==5.0 || mat==6.0
+            if mat==5.0 {
+                // The moving lanyard keeps its own black material and is
+                // attached to the tail, behind the grip and switch.
+                assert m.v[k+2]>0.147 && r<0.01 && g<0.01 && b<0.01
+                cordPoints+=1
+            }
+            // Exclude the reflector and emitting glass inside the bezel.
+            if m.v[k+2]> -0.137 {
+                assert r<0.025 && (r-g).abs()<0.003 && (r-b).abs()<0.003
+                housing+=1
+            }
+        }
+    }
+    assert cap>0 && housing>cap && cordPoints==33*6
+    let symbol=buttonRelief()
+    assert symbol.len()==128*128
+    assert (symbol[48*128+64]&255)<(symbol[48*128+40]&255)
+}

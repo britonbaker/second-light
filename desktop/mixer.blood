@@ -1,0 +1,135 @@
+namespace projection
+
+// Up to 8 blocks of 12 ms. Header and sample storage have fixed addresses
+// for the entire time the waveOut handle can reference them.
+priv const QUANTUM:u64=576
+priv const BLOCKS:u64=8
+priv const SILENT:u32=99
+@derive(Copy)
+struct Voice {
+    track:u32,at:u64,stop:u64,restart:u64,gain:f32,delta:f32
+}
+fn emptyVoice()->Voice {
+    Voice{track:SILENT,at:0,stop:0,restart:0,gain:0.0,delta:0.0}
+}
+struct Mixer {
+    offsets:[u64;11],voices:[Voice;12],next:u64,level:f32,goal:f32,steps:u32,playing:f32,
+    handle:u64,used:u64,slot:u64,prepared:u64,sent:u64
+}
+fn mixer()->Mixer {
+    let v=emptyVoice()
+    Mixer{offsets:[0;11],voices:[v;12],next:2,level:1.0,goal:1.0,steps:0,playing: -1.0,
+        handle:0,used:0,slot:0,prepared:0,sent:0}
+}
+fn sizeBank(mut m:Mixer)->u64 {
+    let sizes:[u32;24]=[0;24]
+    if tracks(mut sizes)!=1 || sizes[1]!=10 {return 0}
+    for i in 0..10u64 {m.offsets[i+1]=m.offsets[i]+2*sizes[i+4].to_u64()}
+    m.offsets[10]
+}
+fn prepareSounds(m:Mixer,mut bank:[f32])->bool {
+    let dry:Vec<f32>=Vec.filled(1920000,0.0)
+    for i in 0..10u64 {
+        let start=m.offsets[i];let end=m.offsets[i+1]
+        if end<=start || end-start>dry.len() {return false}
+        if webSound(mut dry[..end-start],mut bank[start..end],i.to_u32())!=0 {return false}
+    }
+    true
+}
+fn startVoice(m:Mixer,track:u32,offset:f32,fade:f32)->Voice {
+    let k=track.to_u64()
+    if k>=10 {return emptyVoice()}
+    let frames=(m.offsets[k+1]-m.offsets[k])/2
+    let pos=std.num.min(frames-1,(offset*AIR_HZ).round().to_u64())
+    Voice{track,at:pos,stop:frames,restart:frames,
+        gain:if fade>0.0 {0.0} else {1.0},delta:if fade>0.0 {1.0/(fade*AIR_HZ)} else {0.0}}
+}
+fn auxiliary(mut m:Mixer,voice:Voice) {
+    m.voices[m.next]=voice
+    m.next=if m.next==11 {2} else {m.next+1}
+}
+fn releaseVoice(mut m:Mixer,index:u64) {
+    let v=m.voices[index]
+    if v.track!=SILENT {
+        v.delta= -v.gain/576.0
+        if v.gain>0.0 {auxiliary(mut m,v)}
+        m.voices[index]=emptyVoice()
+    }
+}
+// These are the same ten planar tracks and player commands as Web Audio.
+// The room has its own region loop. A footstep never spills into the next take.
+fn mixPlan(mut m:Mixer,mut s:Stage,enabled:bool) {
+    s.control[16]=if enabled && s.saved[4]==0.0 {1.0} else {0.0}
+    scorePlan(s.saved,mut s.control,m.playing)
+    s.saved[16]=0.0
+    let c=s.control
+    m.goal=c[68]
+    if c[67]!=0.0 {
+        for i in 2..12u64 {
+            if m.voices[i].track>=4 && m.voices[i].track<8 {
+                m.voices[i].delta= -1.0/576.0
+            }
+        }
+    }
+    if c[65]!=0.0 {
+        releaseVoice(mut m,0)
+        m.playing=c[64]
+        if c[65]==1.0 {
+            let k=c[64].to_u32()
+            let v=startVoice(m,k,c[69],if c[69]==0.0 {0.0} else {c[70]})
+            v.restart=0
+            if k==2 && c[79]!=0.0 {
+                let span=roomSpan(c[79].to_u32())
+                v.restart=(span[0]*AIR_HZ).to_u64()
+                v.stop=(span[1]*AIR_HZ).to_u64()
+                if v.at>=v.stop || v.at<v.restart {v.at=v.restart}
+            }
+            m.voices[0]=v
+        }
+    }
+    if c[66]>=0.0 {
+        let v=startVoice(m,c[66].to_u32(),0.0,0.0)
+        auxiliary(mut m,v)
+    }
+    let steps=c[76].to_u32()
+    if steps!=m.steps {
+        releaseVoice(mut m,1)
+        m.steps=steps
+        if steps!=0 {
+            let take=startVoice(m,steps,c[77]+c[78],0.009)
+            take.stop=(c[78]*AIR_HZ).round().to_u64()+FOOT_FRAMES
+            take.restart=take.stop
+            m.voices[1]=take
+        }
+    }
+}
+fn mixBlock(mut m:Mixer,bank:[f32],mut pcm:[i16]) {
+    let bus:[f32;1152]=[0.0;1152]
+    for i in 0..12u64 {
+        let v=m.voices[i]
+        if v.track==SILENT {continue}
+        let k=v.track.to_u64()
+        let start=m.offsets[k]
+        let n=(m.offsets[k+1]-start)/2
+        for j in 0..QUANTUM {
+            if v.at>=v.stop {
+                if v.restart>=v.stop {v.track=SILENT;break}
+                v.at=v.restart
+            }
+            bus[j*2]+=bank[start+v.at]*v.gain
+            bus[j*2+1]+=bank[start+n+v.at]*v.gain
+            v.at+=1
+            v.gain+=v.delta
+            if v.gain>=1.0 {v.gain=1.0;v.delta=0.0}
+            if v.gain<=0.0 && v.delta<0.0 {v.track=SILENT;break}
+        }
+        m.voices[i]=v
+    }
+    for j in 0..QUANTUM {
+        m.level+=std.num.clamp(m.goal-m.level,-0.00347222,0.00347222)
+        for d in 0..2u64 {
+            let k=j*2+d
+            pcm[k]=std.num.clamp((bus[k]*m.level*32768.0).round(),-32768.0,32767.0).to_i16()
+        }
+    }
+}

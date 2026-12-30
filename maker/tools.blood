@@ -1,0 +1,95 @@
+namespace maker
+
+// Native build driver. Run from the package root. Arguments are individual
+// paths and flags, never a shell command. Inherit output for long exports.
+priv fn command(dir:str,program:str,flags:[str]) needs {std.sys.Process} fails {std.sys.IoError} {
+    let cmd=std.sys.command(program)
+    std.sys.in_dir(mut cmd,dir)
+    for f in flags {std.sys.arg(mut cmd,f)}
+    cmd.stdout=.Inherit;cmd.stderr=.Inherit
+    let output=std.sys.Process.run_status(cmd)?
+    if !(output.status is .Code {code:0}) {fail std.sys.io(.Invalid,"$program ($dir)")}
+}
+priv fn compiler(dir:str,wasm:bool,flags:[str]) needs {std.sys.Process,std.sys.Env} fails {std.sys.IoError} {
+    let binary=std.sys.Env.var_non_empty("BLOOD") ?? "blood"
+    if wasm {
+        let linker=std.sys.Env.var_non_empty("SL_WASM_CC") ?? "clang"
+        let call:Vec<str>=Vec.new()
+        call.push("BLOOD_CC=$linker");call.push(binary)
+        for arg in flags {call.push(arg.clone())}
+        command(dir,"/usr/bin/env",call)?
+    } else {command(dir,binary,flags)?}
+}
+priv struct Product {packageDir:str,entry:str,name:str}
+priv fn destination(job:Product)->str {
+    let base=if job.packageDir.starts_with("out/") {".."} else {"../out"}
+    "$base/${job.name}"
+}
+priv fn build(job:Product,wasm:bool) needs {std.sys.Env,std.sys.Process} fails {std.sys.IoError} {
+    let output=destination(job)
+    if wasm {
+        compiler(job.packageDir,true,["--frozen","build",job.entry.clone(),"--target","wasm32-unknown-unknown","--cdylib","--opt","3","-o",output])?
+    } else {
+        compiler(job.packageDir,false,["--frozen","build",job.entry.clone(),"--opt","3","-o",output])?
+    }
+}
+
+priv fn putCopy(from:str,to:str) needs {std.sys.Fs} fails {std.sys.IoError} {
+    let bytes=std.sys.Fs.read(from)?
+    std.sys.Fs.write_atomic(to,bytes)?
+}
+priv fn verify(a:str,b:str) needs {std.sys.Fs} fails {std.sys.IoError} {
+    let x=std.sys.Fs.read(a)?;let y=std.sys.Fs.read(b)?
+    if x.len()!=y.len() || std.crypto.sha256(x)!=std.crypto.sha256(y) {
+        fail std.sys.io(.Invalid,"$a differs from $b")
+    }
+}
+priv fn source(path:str)->str needs {std.sys.Fs} fails {std.sys.IoError} {
+    let bytes=std.sys.Fs.read(path)?
+    std.text.from_utf8_lossy(bytes)
+}
+// Staging overwrites only the known package units. If a previous version
+// left an unfamiliar source in the output, report its path for inspection.
+priv fn generatedUnit(target:str,name:str)->bool {
+    if target=="out/launcher" {return name=="browser.blood" || name=="film.blood"}
+    if target=="out/record-engine" {
+        return name=="take.blood" || name=="curve.blood" || name=="expose.blood" || name=="takes.blood"
+    }
+    false
+}
+priv fn stage(sourceDir:str,target:str) needs {std.sys.Fs} fails {std.sys.IoError} {
+    if !target.starts_with("out/") || target.contains("..") {fail std.sys.io(.Invalid,target)}
+    std.sys.Fs.make_dir_all(target)?
+    for row in std.sys.Fs.list(target)? {
+        if row.kind is .File && (row.name.ends_with(".blood") || row.name=="package.lock") {
+            if !generatedUnit(target,row.name) && !std.sys.Fs.exists("$sourceDir/${row.name}")? {
+                fail std.sys.io(.Invalid,"unrecognized unit in $target/${row.name}")
+            }
+        }
+    }
+    for row in std.sys.Fs.list(sourceDir)? {
+        if row.kind is .File && (row.name.ends_with(".blood") || row.name=="package.lock") {
+            putCopy("$sourceDir/${row.name}","$target/${row.name}")?
+        }
+    }
+}
+priv fn launcherSources() needs {std.sys.Fs} fails {std.sys.IoError} {
+    stage("boot","out/launcher")?
+    for name in ["browser","film"] {putCopy("engine/$name.blood","out/launcher/$name.blood")?}
+}
+priv fn checks(dir:str,hosted:bool) needs {std.sys.Process,std.sys.Env,std.sys.Fs} fails {std.sys.IoError} {
+    compiler(dir,false,["--frozen","check"])?
+    compiler(dir,false,["--frozen","lint"])?
+    if !hosted {compiler(dir,false,["--frozen","test"])?;return}
+    // Only freestanding targets accept this link flag. Keep the exact
+    // implementation and tests in a disposable native package.
+    let scratch=if dir=="engine" {"out/test-game"} else {"out/test-launcher"}
+    stage(dir,scratch)?
+    let file="$scratch/package.blood"
+    let code=source(file)?
+    let clean=code.replace(", common: Link {ld_flags:[\"--allow-undefined\"]}","")
+        .replace(", common: Link { ld_flags: [\"--allow-undefined\"] }","")
+    if clean.contains("--allow-undefined") {fail std.sys.io(.Invalid,file)}
+    std.sys.write_text(file,clean)?
+    compiler(scratch,false,["--frozen","test"])?
+}

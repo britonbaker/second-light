@@ -1,0 +1,80 @@
+namespace shade
+
+// Each work item owns four columns of two rows. Average RGB at full byte
+// precision first. Match the native encoder's centred, limited-range BT.709
+// coefficients, including the half-step rounding of the two chroma samples.
+fn unpack_capture(word: u32) -> V3 {
+    return v3(f_from_u((word >> 16u32) & 255u32), f_from_u((word >> 8u32) & 255u32), f_from_u(word & 255u32))
+}
+
+fn byte_from_energy(total: f32, sum: f32) -> f32 {
+    let k: f32 = floor_f(sqrt_f(total / sum) + 0.5)
+    let pos: u32 = u_from_f(k) + 5376u32
+    if total < exposureValue(pos) {
+        return k - 1.0
+    }
+    if total >= exposureValue(pos + 1u32) {
+        return k + 1.0
+    }
+    return k
+}
+
+fn expose_pixel(g: [u32], pos: u32, stride: u32, samples: u32) -> V3 {
+    let first: V3 = unpack_capture(frame_word(g, pos))
+    if samples == 1u32 {
+        return first
+    }
+    let energy: V3 = splat3(0.0)
+    let gain: f32 = 0.0
+    if samples == 3u32 {
+        let second: V3 = unpack_capture(frame_word(g, pos + stride))
+        let third: V3 = unpack_capture(frame_word(g, pos + stride * 2u32))
+        energy = add3(add3(mul3(first, first), mul3(second, second)), mul3(third, third))
+        gain = 3.0
+    } else {
+        for j in 0i32..21i32 {
+            let pos0: u32 = u_from_i(j) * 256u32
+            let raw_word: u32 = frame_word(g, pos + u_from_i(j) * stride)
+            let red: f32 = exposureValue(pos0 + ((raw_word >> 16u32) & 255u32))
+            let green: f32 = exposureValue(pos0 + ((raw_word >> 8u32) & 255u32))
+            let blue: f32 = exposureValue(pos0 + (raw_word & 255u32))
+            energy = add3(energy, v3(red, green, blue))
+        }
+        let sum: f32 = exposureValue(5633u32)
+        return v3(byte_from_energy(energy.x, sum), byte_from_energy(energy.y, sum), byte_from_energy(energy.z, sum))
+    }
+    let mean: V3 = div3f(energy, gain)
+    return v3(floor_f(sqrt_f(mean.x) + 0.5), floor_f(sqrt_f(mean.y) + 0.5), floor_f(sqrt_f(mean.z) + 0.5))
+}
+
+fn studio_y(c: V3) -> u32 {
+    let l: i32 = 11966 * i_from_f(c.x) + 40254 * i_from_f(c.y) + 4064 * i_from_f(c.z)
+    return u_from_i(16 + ((l + 32768) >> 16))
+}
+
+fn chroma_bytes(a: V3, b: V3, c: V3, d: V3) -> u32 {
+    let total: V3 = add3(add3(a, b), add3(c, d))
+    let r: i32 = i_from_f(total.x)
+    let green: i32 = i_from_f(total.y)
+    let blue: i32 = i_from_f(total.z)
+    let u: i32 = -6596 * r - 22189 * green + 28785 * blue
+    let v: i32 = 28785 * r - 26145 * green - 2640 * blue
+    return u_from_i(128 + ((u + 131072) >> 18)) | (u_from_i(128 + ((v + 131072) >> 18)) << 8u32)
+}
+
+fn luma_bytes(a: V3, b: V3, c: V3, d: V3) -> u32 {
+    return studio_y(a) | (studio_y(b) << 8u32) | (studio_y(c) << 16u32) | (studio_y(d) << 24u32)
+}
+
+fn capture_block(g: [u32], start: u32, width: u32, stride: u32, samples: u32) -> ThreeWords {
+    let p: V3 = expose_pixel(g, start, stride, samples)
+    let q: V3 = expose_pixel(g, start + 1u32, stride, samples)
+    let r: V3 = expose_pixel(g, start + 2u32, stride, samples)
+    let s: V3 = expose_pixel(g, start + 3u32, stride, samples)
+    let a: V3 = expose_pixel(g, start + width, stride, samples)
+    let b: V3 = expose_pixel(g, start + width + 1u32, stride, samples)
+    let c: V3 = expose_pixel(g, start + width + 2u32, stride, samples)
+    let d: V3 = expose_pixel(g, start + width + 3u32, stride, samples)
+    let tail: u32 = chroma_bytes(p, q, a, b) | (chroma_bytes(r, s, c, d) << 16u32)
+    return three_words(luma_bytes(p, q, r, s), luma_bytes(a, b, c, d), tail)
+}

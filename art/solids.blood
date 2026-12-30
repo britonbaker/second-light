@@ -1,0 +1,122 @@
+namespace bake
+
+// Round parts of the flashlight, wheel lamps and rooftop fittings.
+fn ellipsoid(mut m:Mesh,p:[f64;3],size:[f64;3],cols:u64,rows:u64,s:Paint) {
+    let start=count(m)
+    for j in 0..(rows+1) {
+        let v=j.to_f64()/rows.to_f64();let a=v*PI
+        let shift:f64=if j==0 {0.5} else if j==rows {-0.5} else {0.0}
+        for i in 0..(cols+1) {
+            let u=i.to_f64()/cols.to_f64();let b=TAU*u
+            let n=[-a.sin()*b.cos(),a.cos(),a.sin()*b.sin()]
+            let q=[n[0]*size[0],n[1]*size[1],n[2]*size[2]]
+            vertex(mut m,vadd(p,q),norm([n[0]/size[0],n[1]/size[1],n[2]/size[2]]),u+shift/cols.to_f64(),1.0-v,s)
+            if i>0 && j>0 {
+                let b0=start+((j-1)*(cols+1)+i-1).to_u32()
+                let c=b0+cols.to_u32()+1
+                if j>1 {tri(mut m,b0+1,b0,c+1)}
+                if j<rows {tri(mut m,b0,c,c+1)}
+            }
+        }
+    }
+}
+fn bead(mut m:Mesh,p:[f64;3],r:f64,s:Paint) {ellipsoid(mut m,p,[r,r,r],10,6,s)}
+// 0 stands upright, 1 along the torch, 2 is a partial wrap for the brass plate.
+fn facing(a:[f64;3],way:u64)->[f64;3] {
+    if way==0 {return a}
+    let b=if way==2 {spin(a,UP,PI-0.45)} else {a}
+    [b[0],-b[2],b[1]]
+}
+fn drum(mut m:Mesh,p:[f64;3],r:f64,r2:f64,h:f64,n:u64,way:u64,s:Paint) {
+    let first=count(m)
+    let slope=(r2-r)/h
+    for k in 0..2u64 {
+        let radius=if k==0 {r} else {r2}
+        for j in 0..(n+1) {
+            let u=j.to_f64()/n.to_f64()
+            let a=if way==2 {u*0.84-0.42} else {TAU*u}
+            let q=[radius*a.sin(),h*(0.5-k.to_f64()),radius*a.cos()]
+            vertex(mut m,vadd(p,facing(q,way)),facing(norm([a.sin(),slope,a.cos()]),way),u,1.0-k.to_f64(),s)
+        }
+    }
+    for j in 0..n {
+        let a=first+j.to_u32();let b=a+n.to_u32()+1
+        quad(mut m,a,b,b+1,a+1)
+    }
+    if way==2 {return}
+    for k in 0..2u64 {
+        let radius=if k==0 {r} else {r2}
+        let sign=positive(k==0);let axis=facing(mul(UP,sign),way)
+        let center=shifted(p,axis,h*0.5)
+        let base=count(m)
+        for _ in 0..n {vertex(mut m,center,axis,0.5,0.5,s)}
+        for j in 0..(n+1) {
+            let a=j.to_f64()/n.to_f64()*TAU
+            vertex(mut m,vadd(center,facing([radius*a.sin(),0.0,radius*a.cos()],way)),axis,0.5+0.5*a.cos(),0.5+sign*0.5*a.sin(),s)
+            if j<n {
+                let c=base+j.to_u32();let t=c+n.to_u32()
+                if k==0 {tri(mut m,t,t+1,c)} else {tri(mut m,t+1,t,c)}
+            }
+        }
+    }
+}
+
+// Centripetal Catmull-Rom. Reparameterize the cord by distance so the turns
+// get the same segment length as the straighter runs.
+fn cordPoint(k:u64)->[f64;3] {
+    if k==0 {return [-0.049,0.024,0.105]}
+    if k==1 {return [0.0,0.0,0.14]}
+    if k==2 {return [0.049,-0.024,0.175]}
+    if k==3 {return [0.104,-0.026,0.216]}
+    if k==4 {return [0.112,-0.028,0.15]}
+    if k==5 {return [0.034,-0.02,0.131]}
+    if k==6 {return [0.003,0.003,0.14]}
+    [-0.028,0.026,0.149]
+}
+fn cordSlope(a:[f64;3],b:[f64;3],c:[f64;3])->[f64;3] {
+    let x=diff(b,a);let y=diff(c,b)
+    let t=mag(x).sqrt();let u=mag(y).sqrt()
+    diff(vadd(mul(x,1.0/t),mul(y,1.0/u)),mul(diff(c,a),1.0/(t+u)))
+}
+fn cordPath(x:f64)->[f64;3] {
+    let f=std.num.clamp(x,0.0,1.0)*5.0;let k=std.num.min(f.to_u64(),4u64)
+    let a=cordPoint(k);let b=cordPoint(k+1);let c=cordPoint(k+2);let d=cordPoint(k+3)
+    let t=f-k.to_f64();let r=1.0-t;let dt=mag(diff(c,b)).sqrt()
+    let q=shifted(b,diff(c,b),t*t*(3.0-2.0*t))
+    shifted(shifted(q,cordSlope(a,b,c),dt*t*r*r),cordSlope(b,c,d),-dt*t*t*r)
+}
+fn cord(mut m:Mesh,s:Paint) {
+    let lengths:[f64;201]=[0.0;201]
+    let last=cordPath(0.0)
+    for j in 1..201u64 {
+        let pt=cordPath(j.to_f64()/200.0)
+        lengths[j]=lengths[j-1]+mag(diff(pt,last));last=pt
+    }
+    let base=count(m);let k=1u64
+    let normal=UP;let prev=RIGHT
+    for j in 0..33u64 {
+        let u=j.to_f64()/32.0;let dist=u*lengths[200]
+        while k<200 && lengths[k]<dist {k+=1}
+        let t=((k-1).to_f64()+(dist-lengths[k-1])/(lengths[k]-lengths[k-1]))/200.0
+        let tangent=norm(diff(cordPath(t+0.0001),cordPath(t-0.0001)))
+        if j==0 {
+            let axis=if tangent[1].abs()<=tangent[0].abs() {UP} else {RIGHT}
+            if tangent[2].abs()<=dot(tangent,axis).abs() {axis=FRONT}
+            normal=norm(cross(tangent,cross(tangent,axis)))
+        } else {
+            let pole=cross(prev,tangent)
+            if mag(pole)>1.0e-12 {normal=spin(normal,norm(pole),std.f64.atan2(mag(pole),dot(prev,tangent)))}
+        }
+        let bi=cross(tangent,normal);prev=tangent
+        let center=shifted(cordPath(t),FRONT,0.029)
+        for i in 0..6u64 {
+            let v=i.to_f64()/5.0;let a=TAU*v
+            let dir=norm(shifted(mul(normal,-a.cos()),bi,a.sin()))
+            vertex(mut m,shifted(center,dir,0.003),dir,u,v,s)
+            if i>0 && j>0 {
+                let q=base+((j-1)*6+i-1).to_u32()
+                quad(mut m,q,q+6,q+7,q+1)
+            }
+        }
+    }
+}

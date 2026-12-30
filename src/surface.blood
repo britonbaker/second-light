@@ -1,0 +1,396 @@
+namespace shade
+
+// The plane extends past the portrait and ultrawide viewing frusta.
+fn tumble(g: Frame, d: V3, inverse: bool) -> V3 {
+    let t: f32 = box(g.u.box_center, 4).w
+    let angle: f32 = (1.0 + floor_f(24.0 * t)) * 0.05
+    if t >= 6.6666667 {
+        // Brake with continuous angular velocity. The last pose is square
+        // with the street, so the snowcap lands on the same solid.
+        let age: f32 = sat((t - 6.6666667) / 2.332963)
+        angle = 8.025 + 1.399778 * age * (2.0 - age)
+    }
+    let c: f32 = cos_f(angle)
+    let s: f32 = sin_f(angle)
+    if inverse {
+        let x: f32 = c * d.x - s * d.z
+        return v3(c * x + s * d.y, c * d.y - s * x, s * d.x + c * d.z)
+    }
+    let x: f32 = c * d.x - s * d.y
+    return v3(c * x + s * d.z, s * d.x + c * d.y, c * d.z - s * x)
+}
+
+fn spinning(g: Frame, v: Input) -> bool {
+    return g.u.eye.w < 0.0 && v.pos.w == 1.0 && v.uv.z == 3.0
+}
+
+// The lanyard lies beside the heel, then trails the rising flashlight.
+// Rotate the complete tube about its tied end, retaining its thickness.
+fn cord_swing(g: Frame, q: V3) -> V3 {
+    let t: f32 = box(g.u.box_center, 4).w
+    let dt: f32 = max_f(0.0, t - 6.825)
+    let fling: f32 = sin_f(dt * 11.3) * exp_f(-dt * 2.57)
+    let a: f32 = 0.955 - 1.49 * smooth(6.727, 7.197, t) - 0.63 * fling
+    return v3(q.x * cos_f(a) - q.y * sin_f(a), q.y * cos_f(a) + q.x * sin_f(a), q.z)
+}
+
+fn stage_point(g: Frame, v: Input) -> V3 {
+    if v.pos.w == 5.0 && g.u.eye.w < 0.0 {
+        return cord_swing(g, xyz4(v.pos))
+    }
+    if v.pos.w == 10.0 && v.uv.z == 9.0 && abs_f(v.uv.w) > 0.001 {
+        let t: f32 = g.u.options.y * 1.432394488
+        if g.u.eye.w == -1.0 {
+            t = t - 10.50
+        }
+        // Long manual visits continue past the nine-second snow cycle.
+        // Ease into the return walk, meeting the next lap at the same
+        // position and speed. The two recording cameras use the outward leg.
+        if g.u.eye.w != -2.0 && t > 8.0 {
+            let u: f32 = sat((t - 8.0) / 19.0)
+            t = 8.0 * (1.0 - u * u * (3.0 - 2.0 * u)) + 19.0 * u * (1.0 - u) * (1.0 - 2.0 * u)
+        }
+        let pace: f32 = v.uv.w
+        let cycle: f32 = t * abs_f(pace) * 128.0 + pace * 79.0
+        let s: f32 = v.color.w
+        let leg: bool = abs_f(s) < 1.5
+        let reach: f32 = select(0.068, 0.048, leg)
+        let bend: f32 = sat((reach - v.pos.y) * select(52.0, 33.0, leg))
+        let stride: f32 = clamp(s, -1.0, 1.0) * sin_f(cycle) * select(0.006, 0.0095, leg)
+        let step: f32 = max_f(0.0, s * cos_f(cycle) * select(-1.0, 1.0, pace >= 0.0))
+        let lift: f32 = select(0.0, 0.0049 * step * bend, leg)
+        let nod: f32 = (1.0 - bend) * sin_f(cycle * 2.0) * 0.00127
+        let runner: f32 = (1.0 - smooth(0.080, 0.113, abs_f(v.pos.x + t * pace + 2.104))) * smooth(0.05, 0.088, v.pos.z)
+        return add3(xyz4(v.pos), v3(t * pace + bend * stride, nod + lift + 0.0085 * runner, 0.0))
+    }
+    if spinning(g, v) {
+        let pivot: V3 = xyz4(box(g.u.box_center, 3))
+        return add3(pivot, tumble(g, sub3(xyz4(v.pos), pivot), false))
+    }
+    return select3(xyz4(v.pos), v3(v.pos.x * 4.0, v.pos.y, v.pos.z * 4.0), v.pos.w == 0.0)
+}
+
+// Light-space positions for the shadow map. The host ABI calls this depthVertex.
+fn depth_vertex(g: Frame, v: Input, emitter: u32) -> V4 {
+    // In city mode the calibration torus is an unlit placeholder. Do not
+    // let its solid cross-section shadow the thin wheel or the pavement.
+    if v.pos.w == 2.0 && g.u.options.x == 2.0 {
+        return v4(0.0, 0.0, -1.0, 1.0)
+    }
+    let light: M4 = g.u.light_vp
+    if emitter == 1u32 {
+        light = g.u.slide_vp
+    }
+    return project(compose(light, model_u(g.u.model, u_from_f(v.nor.w))), join3f(stage_point(g, v), 1.0))
+}
+
+// Hinge in each eye's own transverse frame. A weighted angle follows
+// the globe, avoiding the straight chord that clips a closing eyelid.
+fn hinge_vec(d: V3, axis: V3, cs: f32, sn: f32) -> V3 {
+    let u: f32 = axis.x * d.x + axis.z * d.z
+    let z: f32 = axis.x * d.z - axis.z * d.x
+    let after: f32 = cs * z + sn * d.y
+    return v3(axis.x * u - axis.z * after, cs * d.y - sn * z, axis.z * u + axis.x * after)
+}
+
+// A weight and slot share each 16-bit vertex lane. Read a joint palette
+// only for Wide, when the rear pass and the beam actually overlap.
+fn wide_vertex(g: Frame, v: Input) -> Vary {
+    let m: M4 = model_u(g.u.model, 2u32)
+    let location: V3 = splat3(0.0)
+    let direction: V3 = splat3(0.0)
+    let pos: V3 = xyz4(v.pos)
+    let nor: V3 = xyz4(v.nor)
+    let edge: u32 = u_from_f(v.uv.y)
+    if edge >= 2560u32 {
+        let hinge: Fall = particle(g.falls, (edge >> 8u32) * 2u32)
+        let weight: f32 = f_from_u(edge & 255u32) / 255.0
+        let angle: f32 = hinge.pos.w * weight
+        let axis: V3 = xyz4(hinge.settings)
+        let pivot: V3 = xyz4(hinge.pos)
+        let turned: V3 = hinge_vec(sub3(pos, pivot), axis, cos_f(angle), sin_f(angle))
+        location = add3(pivot, mul3f(turned, 1.0 + hinge.settings.w * sat(weight * 4.0)))
+        direction = hinge_vec(nor, axis, cos_f(angle), sin_f(angle))
+    } else {
+        for i in 0i32..4i32 {
+            let code: u32 = u_from_f(lane4(v.uv, i))
+            let strength: f32 = f_from_u(code & 255u32) / 255.0
+            if strength > 0.0 {
+                let pair: u32 = (code >> 8u32) * 2u32
+                let a: Fall = particle(g.falls, pair)
+                let b: Fall = particle(g.falls, pair + 1u32)
+                let x: V3 = xyz4(a.pos)
+                let y: V3 = xyz4(a.settings)
+                let z: V3 = xyz4(b.pos)
+                let moved: V3 = v3(dot3(x, pos) + a.pos.w, dot3(y, pos) + a.settings.w, dot3(z, pos) + b.pos.w)
+                let turned: V3 = v3(dot3(x, nor), dot3(y, nor), dot3(z, nor))
+                location = add3(location, mul3f(moved, strength))
+                direction = add3(direction, mul3f(turned, strength))
+            }
+        }
+    }
+    let p: V4 = project(m, join3f(location, 1.0))
+    let n: V3 = xyz4(project(m, join3f(direction, 0.0)))
+    return make_vary(project(g.u.vp, p), xyz4(p), n, v.uv, v.color, 13u32, select3(pos, nor, v.color.w > 0.5))
+}
+
+// The tabletop prop is inclined, while its counterpart inside the light
+// is a vertical observation wheel. Keep the grey silhouette unchanged.
+fn prop_axis(x: V3) -> V3 {
+    let a: V3 = mul3f(v3(-0.65829551, 0.0, -0.75275960), x.x)
+    let b: V3 = mul3f(v3(-0.50612243, 0.74022813, 0.44260894), x.y)
+    let c: V3 = mul3f(v3(0.55721383, 0.67235580, -0.48728885), x.z)
+    return add3(add3(a, b), c)
+}
+
+// Each mesh carries a model index and a material ID. The switch also travels locally.
+fn vertex(g: Frame, v: Input) -> Vary {
+    let m: M4 = model_u(g.u.model, u_from_f(v.nor.w))
+    // A radial push into the black seat, with a short spring overtravel.
+    let depression: f32 = 0.0029 * (1.0 - g.u.lamp.w) + 0.00048 * sin_f(g.u.lamp.w * 3.141593)
+    let switch_travel: V3 = select3(splat3(0.0), mul3f(v3(0.6, -0.8, 0.0), depression), v.pos.w == 7.0)
+    let normal: V3 = xyz4(v.nor)
+    if spinning(g, v) {
+        normal = tumble(g, normal, false)
+    }
+    let p: V4 = project(m, join3f(add3(stage_point(g, v), switch_travel), 1.0))
+    if v.pos.w == 2.0 && g.u.eye.w < 0.0 && g.u.options.x == 2.0 {
+        let old: V3 = add3(v3(-0.542, 0.356, 1.009), mul3f(prop_axis(xyz4(v.pos)), 0.925))
+        return make_vary(project(g.u.vp, join3f(old, 1.0)), old, prop_axis(normal), v.uv, v.color, 2u32, xyz4(v.pos))
+    }
+    if v.pos.w == 5.0 && g.u.eye.w < 0.0 {
+        normal = cord_swing(g, normal)
+        p.y = max_f(0.0115, p.y)
+    }
+    return make_vary(project(g.u.vp, p), xyz4(p), xyz4(project(m, join3f(normal, 0.0))),
+        v.uv, v.color, u_from_f(v.pos.w), xyz4(v.pos))
+}
+
+// Average nine comparison samples. A point outside the light frustum receives no light.
+fn shadow_sample(g: Frame, p: V3, n: V3, spread: f32) -> f32 {
+    let q: V4 = project(g.u.light_vp, join3f(add3(p, mulf3(0.005, n)), 1.0))
+    let uv: V2 = add2f(mul2(div2f(xy4(q), q.w), v2(0.5, -0.5)), 0.5)
+    if q.w < 0.0 || either(less2(uv, splat2(0.0))) || either(greater2(uv, splat2(1.0))) {
+        return 0.0
+    }
+    let z: f32 = q.z / q.w - 0.000014
+    let vis: f32 = 0.0
+    let size: f32 = spread / f_from_u(dimensions(g.shadow).x)
+    for i in -1i32..2i32 {
+        for j in -1i32..2i32 {
+            vis = vis + compare_depth(g.shadow, add2(uv, mul2f(v2(f_from_i(i), f_from_i(j)), size)), z)
+        }
+    }
+    return vis / 9.0
+}
+
+fn visibility(g: Frame, p: V3, n: V3) -> f32 {
+    return shadow_sample(g, p, n, 1.4)
+}
+
+fn ao(g: Frame, p: V3, n: V3) -> f32 {
+    let v: f32 = 1.0 - 0.67 * exp_f(-max_f(0.0, p.y) * 13.0) * (1.0 - max_f(n.y, 0.0))
+    if p.y < 0.15 && n.y > 0.5 {
+        for i in 0i32..5i32 {
+            let d: f32 = length2(max2(sub2(abs2(sub2(xz3(p), xz4(box(g.u.box_center, i)))),
+                xz4(box(g.u.box_half, i))), splat2(0.0)))
+            v = v * (1.0 - 0.72 * exp_f(-8.0 * d))
+        }
+        v = v * (1.0 - 0.79 * exp_f(-length2(mul2(sub2(xz3(p), xz4(column(model(g.u.model, 7), 3))),
+            v2(5.0, 13.0)))))
+    }
+    return v
+}
+
+// A calibration slide in the moving lamp. Its markings move across the room.
+fn slide_uv(g: Frame, p: V3) -> V2 {
+    let beam_uv: V4 = project(g.u.light_vp, join3f(p, 1.0))
+    return add2(mul2(div2f(xy4(beam_uv), max_f(0.01, beam_uv.w)), v2(1.264, -1.264)), v2(0.495, 0.512))
+}
+
+// Unfold the same eight-column card around the block, including its lid.
+// Each edge lands between cells. The camera and flashlight never enter
+// this transform. Reflections trace the identical address on the solid.
+fn registered_face(g: Frame, p: V3, n: V3, i: i32) -> V2 {
+    let id: i32 = select_i(i, 0, i >= 5)
+    let center: V3 = xyz4(box(g.u.box_center, id))
+    let half_size: V3 = xyz4(box(g.u.box_half, id))
+    if i >= 5 {
+        center = select3(v3(-0.028, 0.102, 0.151), v3(0.966, 0.135, 0.92), i == 6)
+        half_size = select3(splat3(0.102), v3(0.2585, 0.135, 0.2575), i == 6)
+    }
+    let q: V3 = div3(sub3(p, center), half_size)
+    let face_normal: V3 = n
+    if i == 3 && g.u.eye.w < 0.0 {
+        q = tumble(g, q, true)
+        face_normal = tumble(g, n, true)
+    }
+    let cells: f32 = select(2.0, 1.5, i >= 3)
+    let col: f32 = select(4.0, 5.5, i >= 3)
+    let u: f32 = select(4.0 - q.x, q.x, face_normal.z > 0.0)
+    let v: f32 = -q.y
+    if abs_f(face_normal.x) > 0.5 {
+        u = select(q.z - 2.0, 2.0 - q.z, face_normal.x > 0.0)
+    }
+    if abs_f(face_normal.y) > 0.5 {
+        u = q.x
+        v = q.z - 2.0
+    }
+    return mul2f(v2(col + cells * u, col + cells * v), 0.125)
+}
+
+fn address_color(g: Frame, q: V2) -> V3 {
+    return xyz4(sample_lod(g.atlas, q, 1.95))
+}
+
+fn filament(p: V3, n: V3, sight: V3, rough: f32) -> V3 {
+    let r: V3 = reflect3(neg3(sight), n)
+    let f: f32 = 0.025 + 0.96 * fifth(1.0 - sat(dot3(n, sight)))
+    let a: f32 = sat(dot3(r, normalize3(v3(-0.84, 0.45, -0.67))))
+    let b: f32 = sat(dot3(r, normalize3(v3(0.1, 0.54, -1.0))))
+    let c: f32 = sat(dot3(r, normalize3(v3(0.45, 1.0, 0.28))))
+    let k: f32 = mix(450.0, 16.0, rough)
+    return mulf3(f, add3(add3(mul3f(v3(0.38, 0.54, 0.72), pow_f(a, k * 0.22)), mul3f(v3(0.47,
+        0.74, 0.97), pow_f(b, k))), mul3f(v3(0.98, 0.67, 0.43), pow_f(c, k * 0.4))))
+}
+
+// A satin shell over a dark tube. Two broad reflections establish the
+// curvature, with narrower light strips for the rolled metal and clear coat.
+fn flashlight(g: Frame, v: Vary, n: V3, sight: V3) -> V3 {
+    let p: V3 = v.local_pos
+    let base: V3 = xyz4(v.color)
+    let grime: V3 = xyz4(sample_lod(g.grip, v2(v.uv.x, 1.0 - v.uv.y), 0.0))
+    let wear: f32 = sat(v.uv.w)
+    let scratch: f32 = (grime.x - 0.60) * wear
+    let metal: f32 = v.color.w
+    let rough: f32 = clamp(v.uv.z + 0.22 * scratch, 0.13, 0.87)
+    if v.kind == 7u32 {
+        let face: V2 = v2(dot3(p, v3(0.8, 0.6, 0.0)), p.z + 0.010)
+        let q: V2 = add2f(mul2f(face, 31.25), 0.5)
+        base = mul3f(base, sample_lod(g.button_tex, q, 0.0).x)
+    }
+    if v.kind == 6u32 {
+        let glass: V3 = mul3f(v3(0.092, 0.10, 0.112), 0.38 + 0.65 * n.y)
+        return mix3(glass, add3f(mul3f(v3(6.0, 4.5, 2.8), g.u.lamp.w), 0.07), lens_power(g))
+    }
+    let edge: f32 = smooth(0.13, 0.35, scratch)
+    base = mix3(mul3f(base, 1.0 + 0.82 * scratch), splat3(0.18), edge * 0.19)
+    let key: V3 = normalize3(v3(-0.59, 0.82, 0.03))
+    let rim: V3 = normalize3(v3(0.5, 0.38, -0.74))
+    let cold: V3 = v3(0.83, 0.86, 0.92)
+    let warm: V3 = v3(0.94, 0.92, 0.89)
+    let direct: V3 = add3(mul3f(cold, 0.217 + 0.23 * n.y + 0.86 * sat(dot3(n, key))),
+        mul3f(warm, 0.18 + 0.79 * sat(dot3(n, rim))))
+    let bounce: V3 = mul3f(v3(0.35, 0.36, 0.37), 0.18 * sat(-n.y))
+    let lit: V3 = mul3f(mul3(base, add3(bounce, direct)), 0.8 - 0.55 * metal)
+    let r: V3 = reflect3(neg3(sight), n)
+    let f: f32 = fifth(1.0 - sat(dot3(n, sight)))
+    let tint: V3 = mix3(splat3(0.044), base, metal)
+    let spec: V3 = mix3(tint, splat3(0.49), f)
+    let env: V3 = add3(mul3f(cold, 0.041 + 0.186 * sat(r.y)), mul3f(warm, 0.036 + 0.108 * sat(r.x)))
+    let left: f32 = dot3(r, normalize3(v3(0.96, 0.04, -0.29)))
+    let right: f32 = dot3(r, normalize3(v3(-0.24, 0.49, 0.89)))
+    let strip: f32 = exp_f(-abs_f(left + 0.62) * (38.0 - 33.0 * rough))
+    let strip2: f32 = exp_f(-abs_f(right + 0.29) * (50.0 - 47.0 * rough))
+    let roof: f32 = sat(dot3(r, normalize3(v3(-0.44, 0.82, -0.44))))
+    let floor_lamp: f32 = sat(dot3(r, normalize3(v3(-0.73, -0.38, -0.58))))
+    let box_l: f32 = 2.89 * pow_f(roof, 15.0) + 0.88 * pow_f(floor_lamp, 11.0)
+    let box_r: f32 = 2.73 * pow_f(sat(dot3(r, rim)), 15.0)
+    let narrow: f32 = 2.45 * strip * smooth(-0.37, 0.58, r.y)
+    let reflections: V3 = add3(mul3f(cold, box_l + narrow), mul3f(warm, box_r + 1.56 * strip2 * smooth(-0.39, 0.61, r.x)))
+    let polish: f32 = (1.0 - rough) * (1.0 - rough) * (1.0 + 0.79 * scratch)
+    let skin: V3 = mul3(spec, add3(env, mul3f(reflections, polish * 1.30)))
+    let seam: f32 = 1.0 - 0.28 * exp_f(-abs_f(p.z + 0.06) * 320.0) - 0.39 * exp_f(-abs_f(p.z + 0.047) * 288.0) - 0.27 * exp_f(-abs_f(p.z - 0.059) * 260.0)
+    let thumb: f32 = dot3(p, v3(-0.6, 0.8, 0.0))
+    let pad: f32 = dot3(p, v3(0.8, 0.6, 0.0))
+    let seat: f32 = pad * pad + (p.z + 0.010) * (p.z + 0.010)
+    let recess: f32 = 1.0 - 0.71 * smooth(0.016, 0.027, thumb) * (1.0 - smooth(0.032, 0.036, thumb)) * (1.0 - smooth(0.00032, 0.00049, seat))
+    let ambient: f32 = (0.311 + 0.689 * g.u.lamp.w) * (1.0 - 0.36 * smooth(0.018, 0.164, p.z))
+    let reflection: f32 = (0.021 + 0.182 * f) * exp_f(-max_f(0.0, p.z + 0.14) * 144.0)
+    let facing: f32 = sat(dot3(n, xyz4(g.u.axis)))
+    let beam_edge: f32 = (0.032 + 1.16 * facing) * smooth(0.132, 0.140, -p.z)
+    let halo: V3 = mul3f(v3(1.0, 0.98, 0.94), g.u.lamp.w * (reflection + beam_edge))
+    if g.u.eye.w < 0.0 {
+        halo = mul3f(halo, lens_power(g))
+    }
+    return add3(mul3f(add3(lit, skin), ambient * seam * recess), halo)
+}
+
+// Backing for the modelled façades. Reflection rays use an intentionally
+// filtered approximation instead of tracing every room twice.
+fn facade(g: Frame, p: V3, n: V3, sight: V3, i: i32) -> V3 {
+    let local: V3 = sub3(p, xyz4(box(g.u.box_center, i)))
+    let x: f32 = select(-local.z, local.x, abs_f(n.z) > 0.5)
+    let q: V2 = v2(x * 7.7 + 23.1, p.y * 8.0 + 0.38)
+    let mask: f32 = rect_coverage(sub2f(fract2(q), 0.5), v2(0.227, 0.336), 0.114)
+    let gain: f32 = 0.03 + 0.64 * mask * smooth(0.28, 0.8, hash2(floor2(q)))
+    let tint: V3 = select3(v3(1.0, 0.47, 0.17), v3(0.42, 0.64, 0.93), i == 1)
+    return mul3f(tint, gain * (0.407 + 0.53 * sat(dot3(n, sight))))
+}
+
+fn city(g: Frame, p: V3, n: V3, sight: V3, i: i32) -> V3 {
+    if n.y > 0.58 {
+        let b: V4 = box(g.u.box_center, i)
+        let pt: V2 = sub2(xz3(p), xz4(b))
+        let d: V2 = abs2(sub2f(fract2(mul2f(pt, 5.0)), 0.5))
+        let seams: f32 = smooth(0.478, 0.499, max_f(d.x, d.y))
+        let ac: f32 = length2(mul2(sub2(pt, v2(0.0, -0.14)), v2(3.0, 5.0)))
+        let window: f32 = select(0.0, exp_f(-7.0 * distance2(pt, v2(0.05, 0.15))), i == 0 || i == 4)
+        let base: V3 = mul3f(v3(0.021, 0.052, 0.086), 0.72 + noise2(mul2f(xz3(p), 28.0)) * 0.35 - 0.48 * seams)
+        return add3(add3(mul3f(base, 1.0 - 0.69 * exp_f(-1.2 * ac)), mul3f(v3(0.27, 0.105, 0.03), window)),
+            mul3f(v3(0.09, 0.02, 0.01), exp_f(-8.0 * length2(sub2(pt, v2(0.3, -0.26))))))
+    }
+    return mul3f(v3(0.042, 0.029, 0.026), 0.45 + 0.16 * sat(dot3(sight, n)))
+}
+
+// Intersect the reflected ray with the five blocks. Rain ripples perturb the direction.
+fn glossy_floor(g: Frame, p: V3, sight: V3, mode: u32) -> V3 {
+    let r: V3 = add3(reflect3(neg3(sight), v3(0.0, 1.0, 0.0)), mulf3(0.038,
+        v3(noise2(mul2f(xz3(p), 38.0)) - 0.5, noise2(mul2f(zx3(p), 74.0)) - 0.5, 0.0)))
+    if g.u.options.w == 2.0 {
+        let clock: f32 = g.u.options.y
+        let q: V2 = mul2f(xz3(p), 5.0)
+        let cell: V2 = floor2(q)
+        let c: f32 = hash2(add2f(cell, 1.0))
+        let dr: V2 = sub2(sub2f(fract2(q), 0.5), mulf2(0.4, v2(c - 0.5, hash2(cell) - 0.5)))
+        let age: f32 = fract_f(clock * (8.0 / 6.283185) + c)
+        let ring: f32 = length2(dr) - 0.39 * age
+        let slope: f32 = 0.28 * sin_f(ring * 53.0) * exp_f(-15.0 * abs_f(ring)) * (1.0 - age)
+        r.x = r.x + (0.021 * sin_f(q.x * 42.0 + clock * 8.0) + slope * dr.x)
+        r.z = r.z + (0.016 * cos_f(q.y * 57.0 + clock * 7.0) + slope * dr.y)
+    }
+    let nearest: f32 = 100.0
+    let found: i32 = -1
+    let normal: V3 = splat3(0.0)
+    for i in 0i32..5i32 {
+        let b: V3 = xyz4(box(g.u.box_center, i))
+        let h: V3 = xyz4(box(g.u.box_half, i))
+        let aa: V3 = div3(sub3(sub3(b, p), h), r)
+        let bb: V3 = div3(add3(sub3(b, p), h), r)
+        let a: V3 = min3(aa, bb)
+        let z: V3 = max3(aa, bb)
+        let hit: f32 = max_f(max_f(a.x, a.y), a.z)
+        if hit > 0.0 && hit < nearest && hit < min_f(min_f(z.x, z.y), z.z) {
+            nearest = hit
+            found = i
+            normal = select3(v3(0.0, 0.0, -signum(r.z)), v3(-signum(r.x), 0.0, 0.0), a.x > a.z)
+        }
+    }
+    if found < 0 {
+        return splat3(0.0)
+    }
+    let q: V3 = add3(p, mul3f(r, nearest))
+    let fill: f32 = cone(g, q) * visibility(g, q, normal)
+    let stain: f32 = exp_f(-2.97 * nearest) * (0.091 + 0.16 * noise2(mul2f(xz3(p), 43.0)))
+    if mode == 1u32 {
+        return mul3f(mul3f(address_color(g, slide_uv(g, q)), stain), fill)
+    }
+    if mode == 7u32 {
+        let chart: V2 = registered_face(g, q, normal, found)
+        return mul3f(mul3f(address_color(g, fract2(chart)), stain), fill)
+    }
+    if mode == 2u32 {
+        return mul3f(mul3f(facade(g, q, normal, neg3(r), found), stain), fill)
+    }
+    return mul3f(mul3f(v3(0.13, 0.135, 0.14), fill), stain)
+}

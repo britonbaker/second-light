@@ -1,0 +1,197 @@
+namespace projection
+
+priv const FOCUS:u32=300
+priv const OPTIONS:u32=301
+priv const ORIGIN:u32=302
+priv const RAF_FN:u32=303
+
+priv fn paint(mut s:Session)->bool needs {Host} {
+    Host.get(ITEM,DOC,b"activeElement")
+    invoke(TEMP,PANEL,b"contains",[ITEM])
+    if Host.ok(TEMP) {Host.get(FOCUS,ITEM,b"id")} else {Host.copy(FOCUS,0)}
+    setFlag(STAGE,b"inert",s.c[3]!=0.0)
+    let n=panel(mut s.view,s.c,s.player).to_u64()
+    if n==0 || n>s.view.len() {return false}
+    setText(PANEL,b"innerHTML",s.view[..n]);Host.copy(VALUE,0)
+    if Host.ok(FOCUS) {
+        invoke(ITEM,DOC,b"getElementById",[FOCUS])
+        if Host.ok(ITEM) {invoke(0,ITEM,b"focus",[OPTIONS])}
+    }
+    true
+}
+priv fn stopFrames(mut s:Session) needs {Host} {
+    if s.raf!=0 {
+        Host.val(TEMP,s.raf.to_f64());invoke(0,REALM,b"cancelAnimationFrame",[TEMP])
+    }
+    s.raf=0;s.last=0.0
+}
+priv fn drawLive(mut s:Session)->bool needs {Host} {
+    if s.revision!=s.c[47].to_u32() && !rebuild(mut s) {return false}
+    let index=s.draws%16
+    s.started[index.to_u64()]=timeMs()
+    if !submit(mut s) {return false}
+    s.draws+=1;s.buffered+=1
+    invoke(PENDING,QUEUE,b"onSubmittedWorkDone",[])
+    then(PENDING,21,index,2)
+    true
+}
+priv fn input(mut s:Session,event:u32,a:f32,b:f32,id:u32,flags:u32,dt:f32)->bool needs {Host} {
+    let active=if s.playing>0 {(s.playing-1).to_f32()} else {-1.0}
+    let elapsed=audioTime(s.playing,s.origin)
+    if dispatch(mut s.player,mut s.pose,mut s.data,mut s.c,event,a,b,id,flags,dt,elapsed,active,s.buffered,s.cost.to_f32())==0 {return false}
+    // Vary the interactive run sequence on each load. Use the existing
+    // high-resolution game clock once, never entropy in the render loop.
+    if event==1 {s.player[31]=((timeMs()*1000.0).to_u64()&16777214).to_f32()}
+    let actions=s.c[18].to_u32()
+    if actions&1!=0 {unlock(mut s)}
+    if actions&6!=0 {
+        Host.val(TEMP,id.to_f64())
+        if actions&2!=0 {
+            // If capture is denied the window-level release handler owns the
+            // gesture. This also covers a browser silently declining capture.
+            s.c[88]=1.0
+            if attempt(0,DECK,b"setPointerCapture",[TEMP]) {
+                invoke(ITEM,DECK,b"hasPointerCapture",[TEMP])
+                if Host.ok(ITEM) {s.c[88]=0.0}
+            }
+        }
+        if actions&4!=0 {
+            s.c[88]=0.0
+            invoke(ITEM,DECK,b"hasPointerCapture",[TEMP])
+            if Host.ok(ITEM) {let _=attempt(0,DECK,b"releasePointerCapture",[TEMP])}
+        }
+    }
+    if actions&8!=0 {
+        if truth(DOC,b"fullscreenElement") {let _=attempt(TEMP,DOC,b"exitFullscreen",[])}
+        else {let _=attempt(TEMP,DISPLAY,b"requestFullscreen",[])}
+        ignoreRejection(TEMP)
+    }
+    applySound(mut s)
+    if s.c[19]!=0.0 && !paint(mut s) {return false}
+    if actions&16!=0 {invoke(0,CANVAS,b"focus",[OPTIONS])}
+    if actions&96!=0 {
+        if actions&32!=0 {byId(ITEM,b"close")} else {byId(ITEM,b"info")}
+        if Host.ok(ITEM) {invoke(0,ITEM,b"focus",[OPTIONS])}
+    }
+    if s.c[17]!=0.0 {
+        if !drawLive(mut s) {return false}
+    } else if event==0 {s.skipped+=1}
+    if s.c[16]==0.0 {stopFrames(mut s)}
+    else if s.raf==0 && s.mode==1 {
+        invoke(TEMP,REALM,b"requestAnimationFrame",[RAF_FN]);s.raf=Host.num(TEMP).to_u32()
+    }
+    true
+}
+priv fn viewport(mut s:Session,event:u32)->bool needs {Host} {
+    let w=Host.number(DISPLAY,b"clientWidth").to_f32();let h=Host.number(DISPLAY,b"clientHeight").to_f32()
+    // Safe area applies to interaction rectangles only. The lens fills the display.
+    s.c[56]=Host.number(SAFE,b"offsetLeft").to_f32()
+    s.c[57]=Host.number(SAFE,b"offsetTop").to_f32()
+    s.c[58]=std.num.max(0.0,w-s.c[56]-Host.number(SAFE,b"offsetWidth").to_f32())
+    s.c[59]=std.num.max(0.0,h-s.c[57]-Host.number(SAFE,b"offsetHeight").to_f32())
+    s.c[93]=Host.number(REALM,b"devicePixelRatio").to_f32()
+    let flags=if truth(DOC,b"fullscreenElement") {1u32} else {0u32}
+    if truth(DOC,b"fullscreenEnabled") {flags|=2}
+    if truth(DOC,b"hidden") {flags|=4}
+    input(mut s,event,w,h,0,flags,0.0)
+}
+priv fn pointEvent(mut s:Session,event:u32)->bool needs {Host} {
+    if event==3 && s.c[8]==0.0 {
+        if !typeIs(ARG,b"pointerType",b"mouse") || Host.number(ARG,b"buttons")!=0.0 {return true}
+        let x=Host.number(ARG,b"clientX").to_f32()
+        let y=Host.number(ARG,b"clientY").to_f32()
+        if s.c[31]!=0.0 && s.player[9]!=0.0 && s.c[3]==0.0 && s.player[4]==0.0 {
+            if hit(s.c,x,y)==1 {
+                s.c[89]=2.0*x/s.c[25]-1.0;s.c[90]=1.0-2.0*y/s.c[30];s.c[94]=1.0
+            }
+            return true
+        }
+        return input(mut s,10,x,y,0,0,0.0)
+    }
+    let button=Host.number(ARG,b"button")
+    if event==2 {
+        if button!=0.0 && button!=2.0 {return true}
+        invoke(0,ARG,b"preventDefault",[])
+        Host.get(DATA,DECK,b"dataset");setText(DATA,b"pointer",b"")
+        invoke(ORIGIN,DECK,b"getBoundingClientRect",[])
+        s.x=Host.number(ORIGIN,b"left");s.y=Host.number(ORIGIN,b"top")
+    }
+    let x=(Host.number(ARG,b"clientX")-s.x).to_f32()
+    let y=(Host.number(ARG,b"clientY")-s.y).to_f32()
+    let id=Host.number(ARG,b"pointerId").to_u32()
+    let flags=if truth(ARG,b"shiftKey") || button==2.0 {1u32} else {0u32}
+    if typeIs(ARG,b"pointerType",b"touch") {flags|=2}
+    if truth(ARG,b"isPrimary") {flags|=4}
+    input(mut s,event,x,y,id,flags,0.0)
+}
+priv fn keyEvent(mut s:Session)->bool needs {Host} {
+    if typeIs(ARG,b"key",b"Tab") {
+        Host.text(TEMP,b"data-pointer");invoke(0,DECK,b"removeAttribute",[TEMP]);return true
+    }
+    if truth(ARG,b"repeat") || truth(ARG,b"ctrlKey") || truth(ARG,b"metaKey") || truth(ARG,b"altKey") {return true}
+    if typeIs(ARG,b"code",b"Space") || typeIs(ARG,b"code",b"Enter") || typeIs(ARG,b"key",b"Enter") || typeIs(ARG,b"key",b" ") {
+        Host.get(ITEM,ARG,b"target")
+        if typeIs(ITEM,b"tagName",b"BUTTON") {return true}
+        invoke(0,ARG,b"preventDefault",[])
+    }
+    let id=Host.number(ARG,b"keyCode").to_u32()
+    if id==0 {
+        if typeIs(ARG,b"key",b"Escape") {id=27}
+        else if typeIs(ARG,b"key",b"Enter") {id=13}
+        else {
+            // Never interpret "ArrowLeft", "F1" or "Meta" as A, F or M.
+            Host.get(TEMP,ARG,b"key");invoke(ITEM,REALM,b"Object",[TEMP])
+            if Host.number(ITEM,b"length")!=1.0 {return true}
+            invokeText(TEMP,ITEM,b"charCodeAt",[ZERO]);id=Host.num(TEMP).to_u32()
+            if id>=97 && id<=122 {id-=32}
+        }
+    }
+    input(mut s,7,0.0,0.0,id,0,0.0)
+}
+priv fn handleUi(mut s:Session,code:u32)->bool needs {Host} {
+    if code==10 {
+        s.raf=0;s.frames+=1
+        let t=Host.num(ARG)
+        let dt=if s.last!=0.0 && t>s.last {((t-s.last)/1000.0).to_f32()} else {0.0}
+        s.last=t
+        return input(mut s,0,0.0,0.0,0,0,dt)
+    }
+    if code>=11 && code<=15 {return pointEvent(mut s,std.num.min(5u32,code-9))}
+    if code==16 && Host.number(ARG,b"detail")==0.0 {
+        Host.get(ITEM,ARG,b"target");Host.text(TEMP,b"button[data-action]")
+        invoke(ITEM,ITEM,b"closest",[TEMP])
+        if Host.ok(ITEM) {
+            attr(ITEM,ITEM,b"action")
+            return input(mut s,6,0.0,0.0,Host.num(ITEM).to_u32(),0,0.0)
+        }
+    }
+    if code==29 && typeIs(ARG,b"pointerType",b"mouse") {return input(mut s,11,0.0,0.0,0,0,0.0)}
+    if code==17 {return keyEvent(mut s)}
+    if code==18 {
+        let visible=if truth(DOC,b"hidden") {0.0} else {1.0}
+        return input(mut s,8,visible,0.0,0,0,0.0)
+    }
+    if code==19 {return viewport(mut s,9)}
+    if code==20 {invoke(0,ARG,b"preventDefault",[])}
+    if s.c[8]!=0.0 && s.c[88]!=0.0 {
+        if code==26 {return pointEvent(mut s,4)}
+        if code==27 {return pointEvent(mut s,5)}
+    }
+    if code==28 && s.c[8]!=0.0 {
+        let id=s.c[13].to_u32()|(s.c[14].to_u32()<<16)
+        return input(mut s,5,0.0,0.0,id,0,0.0)
+    }
+    true
+}
+priv fn attachUi() needs {Host} {
+    Host.object(OPTIONS);setFlag(OPTIONS,b"preventScroll",true)
+    Host.callback(RAF_FN,10,0)
+    onEvent(DECK,b"pointerdown",11,0);onEvent(DECK,b"pointermove",12,0)
+    onEvent(DECK,b"pointerup",13,0);onEvent(DECK,b"pointercancel",14,0)
+    onEvent(DECK,b"lostpointercapture",15,0)
+    onEvent(REALM,b"pointerup",26,0);onEvent(REALM,b"pointercancel",27,0)
+    onEvent(REALM,b"blur",28,0);onEvent(DECK,b"pointerleave",29,0)
+    onEvent(DECK,b"contextmenu",20,0);onEvent(PANEL,b"click",16,0)
+    onEvent(DOC,b"keydown",17,0);onEvent(DOC,b"fullscreenchange",19,0)
+    onEvent(REALM,b"resize",19,0);onEvent(DOC,b"visibilitychange",18,0)
+}

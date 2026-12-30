@@ -1,0 +1,124 @@
+namespace projection
+
+// One previous frame. Motion predictors and deltas use quarter pixels.
+fn median3(a:i32,b:i32,c:i32)->i32 {
+    std.num.max(std.num.min(a,b),std.num.min(c,std.num.max(a,b)))
+}
+fn mvPredict(a:[i32;2],b:[i32;2],c:[i32;2],top:bool)->[i32;2] {
+    if !top {return a}
+    [median3(a[0],b[0],c[0]),median3(a[1],b[1],c[1])]
+}
+fn nonzeroMotion(v:[i32;2])->bool {v[0]!=0 || v[1]!=0}
+fn avcAbs(v:i32)->i32 {if v>=0 {v} else {-v}}
+fn shifted(at:u64,x:i32,y:i32,stride:i32)->u64 {
+    (at.to_i32()+x+y*stride).to_u64()
+}
+fn motionCost(input:[u8],start:u64,ref:[u8],at:u64,limit:i32)->i32 {
+    let n=0i32
+    for y in 0..4u64 {
+        let pos=y*(FRAME_W*4)+FRAME_W+1+(y%2)
+        for x in 0..4u64 {
+            let i=pos+4*x
+            n+=avcAbs(input[start+i].to_i32()-ref[at+i].to_i32())
+        }
+        if n>=limit {break}
+    }
+    n
+}
+fn halfSample(ref:[u8],at:u64,step:u64)->i32 {
+    let a=ref[at-2*step].to_i32()+ref[at+3*step].to_i32()
+    let b=ref[at-step].to_i32()+ref[at+2*step].to_i32()
+    let c=ref[at].to_i32()+ref[at+step].to_i32()
+    std.num.clamp((a-5*b+20*c+16)>>5,0i32,255i32)
+}
+fn refineAxis(input:[u8],start:u64,ref:[u8],at:u64,limit:i32,step:u64,quarter:bool)->[i32;2] {
+    let mid=0i32;let low=0i32;let high=0i32
+    for y in 0..4u64 {
+        let pos=y*(FRAME_W*4)+FRAME_W+1+(y%2)
+        for x in 0..4u64 {
+            let i=pos+4*x
+            let wanted=input[start+i].to_i32()
+            let h=halfSample(ref,at+i,step)
+            mid+=avcAbs(wanted-h)
+            if quarter {
+                low+=avcAbs(wanted-((h+ref[at+i].to_i32()+1)>>1))
+                high+=avcAbs(wanted-((h+ref[at+i+step].to_i32()+1)>>1))
+            }
+        }
+        if mid>=limit && (!quarter || (low>=limit && high>=limit)) {break}
+    }
+    if quarter && low<mid && low<=high {return [low,1]}
+    if quarter && high<mid {return [high,3]}
+    [mid,2]
+}
+fn searchMotion(input:[u8],start:u64,ref:[u8],at:u64,pred:[i32;2],maxTravel:u64,partial:u64)->[i32;2] {
+    let zero=motionCost(input,start,ref,at,5000)
+    let v=[0i32,0i32]
+    if zero<40 {return v}
+    let best=zero-14
+    let px=std.num.clamp((pred[0]+2)>>2,-6i32,6i32)
+    let py=std.num.clamp((pred[1]+2)>>2,-6i32,6i32)
+    if px!=0 || py!=0 {
+        let cost=motionCost(input,start,ref,shifted(at,px,py,FRAME_W.to_i32()),best)
+        if cost<best {v=[px,py];best=cost}
+    }
+    for _ in 0..maxTravel {
+        if best<12 {break}
+        let old=v
+        for k in 0..8u64 {
+            let x=old[0]+[1i32,0,-1,0,1,-1,-1,1][k]
+            let y=old[1]+[0i32,1,0,-1,1,1,-1,-1][k]
+            if (x==0 && y==0) || avcAbs(x)>6 || avcAbs(y)>6 {continue}
+            let cost=motionCost(input,start,ref,shifted(at,x,y,FRAME_W.to_i32()),best)+8
+            if cost<best {best=cost;v=[x,y]}
+        }
+        if old[0]==v[0] && old[1]==v[1] {break}
+    }
+    let fine=[v[0]*4,v[1]*4]
+    if partial>0 && best>12 {
+        let origin=shifted(at,v[0],v[1],FRAME_W.to_i32())
+        for i in 0..4u64 {
+            let step=if i<2 {1u64} else {FRAME_W}
+            let src=if i%2==0 {origin-step} else {origin}
+            let candidate=refineAxis(input,start,ref,src,best,step,partial==2)
+            let cost=candidate[0]+6
+            if cost<best {
+                best=cost
+                fine=[v[0]*4,v[1]*4]
+                fine[i/2]+=candidate[1]-(if i%2==0 {4} else {0})
+            }
+        }
+    }
+    fine
+}
+fn predictMotion(mut dest:[u8],ref:[u8],at:u64,uv:u64,plane:u64,baseY:u64,baseUv:u64,v:[i32;2]) {
+    let start=shifted(baseY,v[0]>>2,v[1]>>2,FRAME_W.to_i32())
+    let step=if v[0]&3!=0 {1u64} else {FRAME_W}
+    let fraction=(v[0]|v[1])&3
+    for y in 0..16u64 {
+        for x in 0..16u64 {
+            let k=FRAME_W*y+x
+            let pos=start+k
+            if fraction==0 {dest[at+k]=ref[pos]} else {
+                let h=halfSample(ref,pos,step)
+                if fraction==2 {dest[at+k]=h.to_u8()} else {
+                    let other=if fraction==1 {pos} else {pos+step}
+                    dest[at+k]=((h+ref[other].to_i32()+1)>>1).to_u8()
+                }
+            }
+        }
+    }
+    let dx=(v[0]&7).to_u32();let dy=(v[1]&7).to_u32()
+    let a=(8-dx)*(8-dy);let b=dx*(8-dy);let c=(8-dx)*dy;let d=dx*dy
+    for channel in 0..2u64 {
+        let base=uv+plane*channel
+        let src=shifted(baseUv+(PIXELS/4)*channel,v[0]>>3,v[1]>>3,UV_W.to_i32())
+        for y in 0..8u64 {
+            for x in 0..8u64 {
+                let offset=UV_W*y+x;let k=src+offset
+                let sum=a*ref[k].to_u32()+b*ref[k+1].to_u32()+c*ref[k+UV_W].to_u32()+d*ref[k+UV_W+1].to_u32()
+                dest[base+offset]=((sum+32)>>6).to_u8()
+            }
+        }
+    }
+}

@@ -1,0 +1,95 @@
+namespace projection
+
+// The two films include their footsteps. Manual play adds a seekable
+// stereo pass to the room bed so a missed flashlight can still hear it.
+priv const TRACK_COUNT:u32=10
+// The host supplies the current Web Audio source id and elapsed seconds.
+// Commands contain all offsets and durations. No per-frame sample messaging.
+@export("projection_tracks")
+pub fn tracksApi(mut table:[u32])->u32 {
+    tracks(mut table)
+}
+priv fn tracks(mut table:[u32])->u32 {
+    if table.len()<24 {return 0}
+    let order:[u32;10]=[0,4,5,6,7,8,9,2,1,3]
+    table[0]=48000;table[1]=TRACK_COUNT;table[2]=0
+    for i in 0..TRACK_COUNT.to_u64() {
+        let size=if i>=8 {(FOOT_FRAMES*FOOT_TAKES).to_u32()} else if i>=4 {PAD_FRAMES.to_u32()} else {(filmFrames(if i%2==0 {FEATURE} else {5})*1600).to_u32()}
+        table[4+i]=size;table[14+i]=order[i]
+        table[2]=std.num.max(table[2],size)
+    }
+    1
+}
+priv fn within(t:f32,length:f32)->f32 {
+    let at=std.num.max(t,0.0)
+    at-(at/length).floor()*length
+}
+// In a held view only the selected material should be audible. Use
+// quiet sections of the film room bed, with the same loop points on
+// both hosts. All four boundaries land on integer 48 kHz samples.
+fn roomSpan(world:u32)->[f32;2] {
+    if world==5 {[0.375,6.375]} else if world==7 {[8.625,10.375]}
+    else if world==6 {[10.875,13.625]} else {[14.125,19.75]}
+}
+fn stitchRooms(mut planar:[f32]) {
+    let n=planar.len()/2
+    for world in 4..8u32 {
+        let span=roomSpan(world)
+        let a=(span[0]*AIR_HZ).to_u64()
+        let b=(span[1]*AIR_HZ).to_u64()
+        for j in 0..2u64 {
+            for i in 0..2400u64 {
+                let u=ramp(0.0,2399.0,i.to_f32())
+                let k=j*n+b-2400+i
+                planar[k]+=(planar[j*n+a-2400+i]-planar[k])*u
+            }
+        }
+    }
+}
+priv fn scorePlan(s:[f32],mut c:[f32],active:f32) {
+    let live=c[16]!=0.0
+    let held=s[9]!=0.0
+    let ambient=s[11]!=0.0
+    let muted=s[10]!=0.0
+    let cue=s[16]
+    let track=if held {2.0} else {(if s[1]==5.0 {1.0} else {0.0})+(if ambient {2.0} else {0.0})}
+    let bed=if live {track} else {-1.0}
+    let room=if held {if s[3]!=0.0 {4.0f32} else {s[19]}} else {0.0f32}
+    let change=room!=c[79]
+    c[79]=room
+    let reset=active!=bed || cue==4.0
+    c[64]=bed
+    c[65]=if !reset && !change {0.0} else if live {1.0} else {2.0}
+    c[66]= -1.0
+    if live && held && !ambient && !muted {
+        if cue==1.0 {c[66]=4.0}
+        if cue==2.0 {c[66]=7.0}
+        if cue==5.0 {c[66]=if s[19]==6.0 {6.0} else {5.0}}
+    }
+    c[67]=if reset || !live || (cue==6.0 && ambient) {1.0} else {0.0}
+    let gain=if muted {0.0} else {1.0}
+    c[73]=if c[68]!=gain {1.0} else {0.0}
+    c[68]=gain
+    c[69]=within(s[0],filmSeconds(if track==1.0 || track==3.0 {5} else {FEATURE}))
+    if held {
+        let span=roomSpan(room.to_u32())
+        if c[69]<span[0] || c[69]>=span[1] {c[69]=span[0]+within(s[22],span[1]-span[0])}
+    }
+    c[70]=0.014
+    c[71]=0.012
+    c[72]=0.006
+    c[74]=0.014
+    // Offset into the actual pass, including when a pointer takes over
+    // mid-run or a paused tab resumes. Only a layer change cancels the run.
+    let elapsed=runTime(s[14],s[31].to_u32())
+    let age=passAge(elapsed)
+    let moving=live && held && !ambient && !muted && s[19]==4.0 && s[15]!=0.0
+    c[76]=if moving && age>=0.12 && age<1.81 {if elapsed>=RETURN_AFTER {9.0} else {8.0}} else {0.0}
+    c[77]=age
+    // Keep the local time separate from the buffer offset so a pause or
+    // mute can resume within exactly the same footfall.
+    let later=s[14]>=RETURN_AFTER+MIN_INTERVAL && c[76]!=0.0
+    let take=if later {1+s[31].to_u32()%(FOOT_TAKES.to_u32()-1)} else {0u32}
+    c[78]=take.to_f32()*FOOT_SECONDS
+    c[75]=if c[65]!=0.0 || c[66]>=0.0 || c[73]!=0.0 || c[67]!=0.0 {1.0} else {0.0}
+}

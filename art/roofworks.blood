@@ -1,0 +1,140 @@
+namespace bake
+
+// Rooftop service elements and a tapered cedar water tank. The tank's
+// steel cradle is seated on two spreader beams, clear of the roof membrane.
+fn cistern(mut m:Mesh,x:f64,y:f64,z:f64,r:f64) {
+    let iron=metal(0x393632)
+    let steel=metal(0x504639)
+    let wood=timber(0x976542)
+    let rim=y+0.125
+    let h=r*1.63
+    let a=r*0.71
+    for k in 0..2u64 {
+        let side=positive(k==0)
+        box(mut m,[x+side*a,y+0.027,z],[0.024,0.051,2.5*r],steel)
+        box(mut m,[x+side*a,rim,z],[0.017,0.015,2.1*r],iron)
+        for j in 0..2u64 {
+            let other=positive(j==1)
+            let foot=[x+side*a,y+0.028,z+other*a]
+            bar(mut m,foot,[x+side*a,rim,z+other*a],0.009,iron)
+            bar(mut m,foot,[x-side*a,rim,z+other*a],0.0046,iron)
+            bar(mut m,foot,[x+side*a,rim,z-other*a],0.0046,iron)
+        }
+    }
+    drum(mut m,[x,y+0.065,z],0.014,0.014,0.13,10,0,steel)
+    drum(mut m,[x,rim+h*0.5,z],r*1.015,r*0.983,h,36,0,wood)
+    for j in 0..5u64 {
+        let u=if j==4 {0.975} else {0.039+0.211*j.to_f64()}
+        ring(mut m,[x,rim+u*h,z],r*(0.987+u*0.032),0.0038,5,36,true,iron)
+    }
+    let cap=rim+h
+    drum(mut m,[x,cap+0.027,z],0.011,r*1.14,0.054,36,0,metal(0x443d36))
+    drum(mut m,[x,cap+0.037,z],0.009,r*1.13,0.055,36,0,powder())
+    ring(mut m,[x,cap+0.003,z],r*1.12,0.005,5,36,true,iron)
+    for k in 0..2u64 {
+        let side=positive(k==0)
+        box(mut m,[x+r*1.12,y+0.5*(cap-y),z+0.018*side],[0.004,cap-y+0.04,0.004],iron)
+    }
+    for j in 0..13u64 {
+        box(mut m,[x+r*1.12,y+0.03+(cap-y)*j.to_f64()/13.0,z],[0.004,0.0035,0.043],iron)
+    }
+}
+
+// Duct risers, fan guards, louvre grilles and two insulated returns.
+fn airUnit(mut m:Mesh,x:f64,y:f64,z:f64,w:f64,d:f64) {
+    let case=metal(0x7e8786)
+    let gap=painted(0x19212a)
+    box(mut m,[x,y+0.024,z],[w*0.90,0.046,d*0.92],metal(0x383838))
+    box(mut m,[x,y+0.069,z],[w,0.066,d],case)
+    box(mut m,[x,y+0.103,z],[w+0.007,0.007,d+0.007],powder())
+    let r=std.num.min(d*0.39,w*0.211)
+    for k in 0..2u64 {
+        let a=x+positive(k==1)*w*0.238
+        drum(mut m,[a,y+0.108,z],r,r,0.009,20,0,gap)
+        for j in 0..3u64 {oriented(mut m,[a,y+0.114,z],[r*1.76,0.004,r*0.21],metal(0x4a5259),UP,j.to_f64()*PI/3.0)}
+        ring(mut m,[a,y+0.116,z],r*0.864,0.002,4,20,true,case)
+        ring(mut m,[a,y+0.116,z],r*0.52,0.002,4,16,true,case)
+    }
+    box(mut m,[x,y+0.068,z+0.5*d],[w*0.87,0.046,0.006],finish(0x293746,7.0))
+    for k in 0..2u64 {
+        let c=z+0.027*positive(k==1)
+        box(mut m,[x+w*0.5+0.033,y+0.065,c],[0.073,0.031,0.037],case)
+        box(mut m,[x+w*0.5+0.068,y+0.037,c],[0.035,0.081,0.037],case)
+    }
+}
+fn stairhead(mut m:Mesh,x:f64,y:f64,z:f64,w:f64,d:f64) {
+    let wall=masonry(0x886354)
+    let trim=metal(0x383a3b)
+    let h=0.139
+    box(mut m,[x,y+h*0.5,z],[w,h,d],wall)
+    box(mut m,[x,y+h,z],[w+0.014,0.014,d+0.017],trim)
+    box(mut m,[x,y+h+0.014,z],[w+0.012,0.015,d+0.014],powder())
+    box(mut m,[x-0.014,y+0.056,z+d/2.0],[0.052,0.113,0.006],trim)
+    box(mut m,[x-0.014,y+0.077,z+d/2.0+0.004],[0.027,0.028,0.003],glow(0xffbd6f,0.91))
+    box(mut m,[x-0.014,y+0.116,z+d/2.0+0.013],[0.072,0.004,0.028],metal(0x7b807d))
+    for k in 0..2u64 {
+        let a=x+w*0.45-0.045*k.to_f64()
+        drum(mut m,[a,y+0.175,z-0.034],0.011,0.011,0.074,10,0,metal(0x564943))
+        drum(mut m,[a,y+0.212,z-0.034],0.016,0.016,0.015,10,0,trim)
+    }
+}
+fn skylight(mut m:Mesh,x:f64,y:f64,z:f64,width:f64) {
+    let edge=metal(0x3b4345)
+    box(mut m,[x,y+0.022,z],[width+0.018,0.041,0.126],edge)
+    for j in 0..2u64 {
+        let s=positive(j==0)
+        let pt=[x,y+0.052,z+s*0.028]
+        oriented(mut m,pt,[width,0.008,0.065],glow(0xffc989,0.58),RIGHT,0.47*s)
+        for k in 0..9u64 {
+            oriented(mut m,[x-width*0.5+width*k.to_f64()/8.0,pt[1]+0.003,pt[2]],[0.006,0.012,0.067],edge,RIGHT,0.47*s)
+        }
+    }
+    box(mut m,[x,y+0.07,z],[width+0.014,0.009,0.009],powder())
+}
+fn rooftop(mut m:Mesh,i:u64) {
+    let p=footprint(i)
+    let x=p[0];let z=p[1];let w=p[2];let h=p[3];let d=p[4]
+    for k in 0..2u64 {
+        let s=positive(k==1)
+        box(mut m,[x,h+0.021,z+s*(d/2.0-0.012)],[w+0.016,0.045,0.029],stone(0x88796b))
+        box(mut m,[x+s*(w/2.0-0.012),h+0.021,z],[0.029,0.045,d+0.017],stone(0x88796b))
+        box(mut m,[x,h+0.048,z+s*(d/2.0-0.011)],[w+0.025,0.011,0.039],powder())
+        box(mut m,[x+s*(w/2.0-0.011),h+0.048,z],[0.039,0.011,d+0.024],powder())
+    }
+    if i==0 {
+        cistern(mut m,x-0.235,h,z-0.161,0.108)
+        stairhead(mut m,x+0.232,h,z-0.27,0.242,0.18)
+        airUnit(mut m,x+0.123,h,z-0.013,0.221,0.125)
+        skylight(mut m,x-0.014,h,z+0.241,0.437)
+        for k in 0..2u64 {
+            let a=x+0.316+0.023*k.to_f64()
+            let b=z+0.285+0.023*k.to_f64()
+            box(mut m,[a,h+0.033,z+0.021],[0.012,0.017,0.544],metal(0x9d816e))
+            box(mut m,[x+0.253,h+0.033,b],[0.118,0.016,0.016],metal(0x9d816e))
+        }
+    } else if i==1 {
+        for j in 0..3u64 {
+            airUnit(mut m,x-0.179,h,z+0.22*(j.to_f64()-1.0),0.301,0.158)
+        }
+        stairhead(mut m,x+0.224,h,z-0.144,0.256,0.342)
+        let a=x+0.293;let b=z+0.246
+        box(mut m,[a,h+0.102,b],[0.008,0.197,0.009],metal(0x6e7378))
+        for k in 0..3u64 {box(mut m,[a,h+0.14-0.025*k.to_f64(),b],[0.063+k.to_f64()*0.038,0.004,0.006],metal(0x5d6266))}
+        bead(mut m,[a,h+0.204,b],0.007,glow(0xff311a,3.0))
+    } else if i==2 {
+        stairhead(mut m,x-0.081,h,z-0.11,0.219,0.134)
+        airUnit(mut m,x+0.022,h,z+0.098,0.186,0.104)
+    } else if i==3 {
+        airUnit(mut m,x-0.085,h,z-0.094,0.209,0.104)
+        for j in 0..3u64 {
+            let a=x+0.161
+            let c=z-0.104+j.to_f64()*0.083
+            drum(mut m,[a,h+0.047,c],0.026,0.034,0.087,12,0,metal(0x504e49))
+            drum(mut m,[a,h+0.094,c],0.031,0.031,0.012,12,0,metal(0x292b2b))
+        }
+        skylight(mut m,x-0.032,h,z+0.121,0.245)
+    } else {
+        stairhead(mut m,x+0.062,h,z-0.123,0.168,0.12)
+        skylight(mut m,x-0.028,h,z+0.092,0.268)
+    }
+}

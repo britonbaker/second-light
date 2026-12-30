@@ -1,0 +1,102 @@
+namespace projection
+
+// A static height mesh, independent of the light. The tyre paths and the
+// windward lips of parapets stay fixed when the beam or camera moves.
+fn drift(x:f32,z:f32,roof:u64)->f32 {
+    let w:f32=0.52+0.16*(x*11.3+z*7.3).sin()+0.11*(x*14.1-z*19.2).cos()
+        +0.10*(x*37.1-z*13.7).sin()+0.08*(x*62.7+z*46.8).cos()
+    if roof==5 {
+        let dx:f32=if x>0.1 {x-1.57} else {x+1.346}
+        let dz:f32=if z> -0.868 {z-0.427} else {z+2.163}
+        let d=std.num.min(dx.abs(),dz.abs())
+        let shoulder=ramp(0.193,0.313,d+0.066*(w-0.5))
+        let bank=1.0-ramp(0.27,0.40,d)
+        let t:f32=(d-0.115).abs()
+        let tyre=1.0-ramp(0.004,0.041,(t-0.032).abs())
+        let ridge:f32=1.0-ramp(0.015,0.080,d)
+        let slush:f32=0.009*w-0.0031-0.008*tyre+0.003*ridge
+        let path=1.0-ramp(0.04,0.082,(d-0.334).abs())
+        let shoveled=ramp(0.26,0.36,d)*path
+        let powder:f32=0.004+0.024*w+0.020*bank-0.018*shoveled
+        let f:f32=((x+0.542)*(x+0.542)+4.0*(z-1.009)*(z-1.009)).sqrt()
+        let station:f32=0.21+0.79*ramp(0.40,0.61,f)
+        // The hotel porter has cleared the path under the canopy.
+        let redCarpet=(1.0-ramp(0.115,0.177,(x+2.104).abs()))*(1.0-ramp(0.068,0.114,(z-0.072).abs()))
+        let walk=(1.0-ramp(0.030,0.088,(z-0.092).abs()))*(1.0-ramp(-1.659,-1.52,x))
+        let cinema=(1.0-ramp(0.091,0.158,(z-0.169).abs()))*(1.0-ramp(0.125,0.258,(x+0.766).abs()))
+        let height=(slush+(powder-slush)*shoulder)*station
+        let pathHeight=std.num.min(0.015,height)
+        let cleared=height+(pathHeight-height)*std.num.max(walk,cinema)
+        return cleared*(1.0-0.63*redCarpet)
+    }
+    let a=building(roof)
+    let u=x-a[0];let v=z-a[1]
+    let k=std.num.min(0.5*a[2]-u.abs(),0.5*a[4]-v.abs())
+    let edge:f32=1.0-ramp(0.029,0.136,k)
+    let lip:f32=0.004+0.020*w+edge*(0.021+0.026*w)+0.005*(x*3.8+z*8.4).sin()
+    // Wind curls over the stone coping. Snow thins against warm roof glass.
+    let skylight=if roof==0 {0.241f32} else if roof==3 {0.121f32} else if roof==4 {0.092f32} else {2.0f32}
+    let limit=ramp(0.047,0.115,(v-skylight).abs())*0.64+0.36
+    lip*ramp(-0.008,0.024,k)*limit*0.83+0.00076
+}
+
+@export("projection_banks")
+pub fn banksApi(mut v:[f32],mut idx:[u32],base:u32)->u32 {
+    banks(mut v,mut idx,base)
+}
+priv fn banks(mut v:[f32],mut idx:[u32],base:u32)->u32 {
+    if v.len()<(225*225+5*41*41)*16 || idx.len()<(224*224+5*40*40)*6 || base>1000000 {return 0}
+    let n:u64=0
+    let t:u64=0
+    for k in 0..6u64 {
+        let a=building(k)
+        let side:u64=if k==5 {224} else {40}
+        let d=side+1
+        let spanX:f32=if k==5 {12.8} else {a[2]-0.009}
+        let spanZ:f32=if k==5 {12.8} else {a[4]-0.009}
+        let ox:f32=if k==5 {0.0} else {a[0]}
+        let oz:f32=if k==5 {0.0} else {a[1]}
+        let oy:f32=if k==5 {0.0} else {a[3]}
+        let sx=spanX/side.to_f32();let sz=spanZ/side.to_f32()
+        for j in 0..d {
+            let z=oz+j.to_f32()*sz-spanZ*0.5
+            for i in 0..d {
+                let x=ox+i.to_f32()*sx-spanX*0.5
+                let y=drift(x,z,k)
+                // Ground culling assumes |height - 0.035| <= 0.10.
+                if k==5 && (y-0.035).abs()>0.10 {return 0}
+                let b:u64=16*(n+j*d+i)
+                v[b]=x;v[b+1]=oy+y;v[b+2]=z;v[b+3]=12.0
+                v[b+7]=0.0;v[b+8]=x;v[b+9]=z;v[b+10]=k.to_f32();v[b+11]=y
+                v[b+12]=0.6;v[b+13]=0.7;v[b+14]=0.87;v[b+15]=1.0
+            }
+        }
+        for j in 0..d {
+            for i in 0..d {
+                let q=n+j*d+i
+                let b=q*16
+                let left=if i==0 {b} else {b-16}
+                let right=if i==side {b} else {b+16}
+                let down=if j==0 {b} else {b-16*d}
+                let up=if j==side {b} else {b+16*d}
+                let norm=unit([(v[left+1]-v[right+1])/(2.0*sx),1.0,(v[down+1]-v[up+1])/(2.0*sz)])
+                v[b+4]=norm[0];v[b+5]=norm[1];v[b+6]=norm[2]
+                if i>=side || j>=side {continue}
+                let first=base+q.to_u32()
+                let next=first+d.to_u32()
+                // Only the ground is tiled. The triangles, normals, and
+                // vertex coordinates never change when the light moves.
+                let dest=t
+                if k==5 {
+                    let tile=(j/16)*14+i/16
+                    dest=5*40*40*6+(tile*256+(j%16)*16+i%16)*6
+                }
+                idx[dest]=first;idx[dest+1]=next;idx[dest+2]=first+1
+                idx[dest+3]=first+1;idx[dest+4]=next;idx[dest+5]=next+1
+                t+=6
+            }
+        }
+        n+=d*d
+    }
+    t.to_u32()
+}

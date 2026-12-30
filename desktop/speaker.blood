@@ -1,0 +1,78 @@
+namespace projection
+
+extern service Wave {
+    fn open(@ptr mut dst:[u64],device:u32,@ptr format:[u32],cb:u64,context:u64,flags:u32)->u32 = "waveOutOpen";
+    fn prepare(h:u64,header:u64,n:u32)->u32 = "waveOutPrepareHeader";
+    fn submit(h:u64,header:u64,n:u32)->u32 = "waveOutWrite";
+    fn unprepare(h:u64,header:u64,n:u32)->u32 = "waveOutUnprepareHeader";
+    fn reset(h:u64)->u32 = "waveOutReset";
+    fn close(h:u64)->u32 = "waveOutClose";
+    fn position(h:u64,@ptr mut value:[u32],bytes:u32)->u32 = "waveOutGetPosition";
+    fn allocate(flags:u32,size:u64)->u64 = "GlobalAlloc";
+    fn free(address:u64)->u64 = "GlobalFree";
+    fn copy(dst:u64,@ptr data:[i16],length:u64)->u64 = "memcpy";
+    fn pause(h:u64)->u32 = "waveOutPause";
+    fn restart(h:u64)->u32 = "waveOutRestart";
+}
+fn stopSound(mut m:Mixer) needs {Wave} {
+    if m.handle!=0 {
+        let _=Wave.reset(m.handle)
+        m.used=0;m.slot=0;m.sent=0;m.steps=0;m.playing= -1.0
+        for i in 0..12u64 {m.voices[i]=emptyVoice()}
+    }
+}
+fn closeSound(mut m:Mixer,headers:[u64]) needs {Wave} {
+    if m.handle==0 {return}
+    stopSound(mut m)
+    for j in 0..m.prepared {let _=Wave.unprepare(m.handle,headers[j],48)}
+    let _=Wave.close(m.handle)
+    if headers[0]!=0 {let _=Wave.free(headers[0])}
+    m.handle=0;m.prepared=0
+}
+fn connectSound(mut m:Mixer,mut headers:[u64])->bool needs {Wave,Bg} {
+    let dest:[u64;1]=[0]
+    let format:[u32;5]=[0x00020001,48000,192000,0x00100004,0]
+    if Wave.open(mut dest,0xffffffff,format,0,0,0)!=0 {return false}
+    m.handle=dest[0]
+    // waveOut retains both pointers until reset and unprepare. Reserve
+    // one fixed allocation for its headers and samples, independent of
+    // the lifetime or movement of temporary language-level slices.
+    let stride=48+4*QUANTUM
+    let storage=Wave.allocate(64,stride*BLOCKS)
+    if storage==0 {let _=Wave.close(m.handle);m.handle=0;return false}
+    for j in 0..BLOCKS {
+        headers[j]=storage+j*stride
+        let block:[u64;6]=[headers[j]+48,4*QUANTUM,0,0,0,0]
+        let _=Bg.store(headers[j],block,48)
+        if Wave.prepare(m.handle,headers[j],48)!=0 {closeSound(mut m,headers);return false}
+        m.prepared+=1
+    }
+    true
+}
+fn pumpSound(mut m:Mixer,bank:[f32],headers:[u64],mut pcm:[i16])->bool needs {Wave,Bg} {
+    if m.handle==0 {return true}
+    // A recorded camera move follows the device clock, so buffer more
+    // across driver stalls. On takeover keep at most four blocks ahead
+    // for responsive switches. Retire the extra queued blocks in order.
+    let depth=if m.playing==2.0 || m.playing==3.0 {4u64} else {BLOCKS}
+    for _ in 0..depth {
+        let i=m.slot
+        if m.used>=depth && peek(headers[(i+BLOCKS-depth)%BLOCKS]+24)&1==0 {break}
+        if m.used>=BLOCKS && peek(headers[i]+24)&1==0 {break}
+        mixBlock(mut m,bank,mut pcm[i*QUANTUM*2..(i+1)*QUANTUM*2])
+        let _=Wave.copy(headers[i]+48,pcm[i*QUANTUM*2..],QUANTUM*4)
+        if Wave.submit(m.handle,headers[i],48)!=0 {return false}
+        m.sent+=QUANTUM;m.used+=1;m.slot=(i+1)%BLOCKS
+    }
+    true
+}
+fn playhead(m:Mixer)->f32 needs {Wave} {
+    if m.handle==0 || m.playing<0.0 {return -1.0}
+    let value:[u32;3]=[2,0,0]
+    if Wave.position(m.handle,mut value,12)!=0 || value[0]!=2 {return -1.0}
+    let pending=(m.sent+4294967296-value[1].to_u64())%4294967296
+    if pending>QUANTUM*BLOCKS {return -1.0}
+    let v=m.voices[0]
+    if v.track==SILENT || v.stop<QUANTUM*BLOCKS {return -1.0}
+    ((v.at+v.stop-pending)%v.stop).to_f32()/AIR_HZ
+}

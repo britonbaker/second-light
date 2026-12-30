@@ -1,0 +1,160 @@
+namespace shade
+
+// Non-emissive details use the same exposure as the snow. Plated brass,
+// painted iron, fresh powder, cedar, stone, brick and louvres share a draw.
+fn district_detail(g: Frame, v: Vary, n: V3, sight: V3, nl: f32, snowing: bool) -> V3 {
+    let p: V3 = v.pos
+    let s: i32 = i_from_f(round_f(v.uv.z))
+    let q: V2 = v2(p.x * abs_f(n.z) - p.z * abs_f(n.x) + p.x * abs_f(n.y), p.y + p.z * abs_f(n.y))
+    let base: V3 = xyz4(v.color)
+    let level: f32 = 0.92 + 0.16 * noise2(mul2f(q, 102.0))
+    let street: f32 = exp_f(-sq((p.y - 0.113) * 8.7))
+    let warm: f32 = exp_f(-sq((p.x + 2.541) * 6.4) - sq((p.z - 0.09) * 6.1)) * smooth(0.064, 0.34, p.y)
+    let pink: f32 = exp_f(-sq((p.x + 0.766) * 3.0) - sq((p.z - 0.16) * 9.2) - sq((p.y - 0.2) * 4.4))
+    if s == 8 {
+        let reflected: V3 = reflect3(neg3(sight), n)
+        let tint: f32 = sat(0.17 + 0.62 * reflected.y + 0.19 * reflected.z)
+        return add3(mul3f(v3(0.063, 0.119, 0.19), tint), mul3f(v3(0.56, 0.31, 0.096), pow_f(sat(reflected.x), 18.0)))
+    }
+    if s == 4 {
+        let slat: f32 = fract_f(v.uv.x * 24.0)
+        level = level * (0.76 + 0.31 * hash2(v2(floor_f(v.uv.x * 24.0), 33.0))) * (0.52 + 0.48 * smooth(0.0, 0.15, slat))
+    }
+    if s == 5 {
+        let line: f32 = fract_f(q.y * 33.0)
+        level = level * (0.70 + 0.3 * smooth(0.0, 0.15, line))
+    }
+    if s == 6 {
+        let y: f32 = q.y * 147.0
+        let bond: V2 = v2(q.x * 61.0 + 0.5 * floor_f(y), y)
+        let body: f32 = hash2(floor2(bond))
+        let joint: f32 = smooth(0.0, 0.085, fract_f(bond.x)) * smooth(0.0, 0.15, fract_f(y))
+        base = mix3(mul3f(base, 0.62 + 0.53 * body), v3(0.275, 0.191, 0.142), 0.35 * (1.0 - joint))
+        let run: f32 = noise2(mul2(q, v2(32.0, 3.0)))
+        level = level * (0.76 + 0.34 * run) * (0.69 + 0.31 * smooth(0.021, 0.242, p.y))
+    }
+    if s == 7 {
+        level = 0.43 + 0.58 * smooth(0.18, 0.54, fract_f(v.uv.y * 7.0))
+    }
+    let sky: f32 = sat(dot3(n, normalize3(v3(-0.56, 0.81, 0.37))))
+    let sun: f32 = sat(dot3(n, normalize3(v3(-0.1, 0.3, 1.0))))
+    let light: V3 = add3(mul3f(v3(0.55, 0.688, 1.0), 0.115 + 0.48 * sky + 0.21 * sat(n.y)),
+        mul3f(v3(1.0, 0.86, 0.73), 0.064 * sun + 0.114 * nl))
+    let bounce: V3 = add3(mul3f(v3(1.0, 0.388, 0.111), 0.47 * street + 1.79 * warm), mul3f(v3(1.0, 0.116, 0.06), 0.68 * pink))
+    if p.y < 0.41 {
+        let deck: V3 = street_light(g, add2(xz3(p), mul2f(xz3(n), 0.041)))
+        bounce = add3(bounce, mul3f(sodium(deck), (0.36 + 0.82 * street) * (1.0 - smooth(0.09, 0.395, p.y))))
+    }
+    if s == 9 {
+        return mul3(base, add3(add3(light, bounce), v3(0.178, 0.247, 0.276)))
+    }
+    if s == 6 {
+        let eave: f32 = 1.0 - smooth(0.0, 0.075, 1.0 - v.uv.y)
+        let course: f32 = 1.0 - smooth(0.0, 0.088, min_f(v.uv.x, 1.0 - v.uv.x))
+        level = level * (1.0 - 0.24 * eave - 0.17 * course)
+    }
+    let color: V3 = mul3f(mul3(base, add3(light, bounce)), level)
+    let metallic: f32 = select(0.024, 0.37, s == 1 || s == 0)
+    let reflect: V3 = filament(p, n, sight, 0.61)
+    let fresnel: f32 = fifth(1.0 - sat(dot3(n, sight)))
+    color = add3(color, mul3f(add3(reflect, mul3f(v3(0.074, 0.134, 0.21), fresnel)), metallic))
+    if s == 3 && snowing {
+        return add3(mul3f(v3(0.32, 0.446, 0.603), (0.35 + 0.38 * sky + 0.32 * nl) * level), mul3f(bounce, 0.13))
+    }
+    if snowing && s != 2 && s != 7 && n.y > 0.59 {
+        let crust: f32 = smooth(0.60, 0.96, n.y) * (0.50 + 0.34 * noise2(mul2f(xz3(p), 46.0)))
+        let top: V3 = add3(mul3f(v3(0.248, 0.359, 0.518), 0.51 + 0.40 * sky + 0.15 * nl), mul3f(bounce, 0.12))
+        return mix3(color, top, crust)
+    }
+    return color
+}
+
+fn rect_coverage(q: V2, half_width: V2, blur: f32) -> f32 {
+    let d: V2 = sub2(abs2(q), half_width)
+    return 1.0 - smooth(-blur, blur, max_f(d.x, d.y))
+}
+
+// Local coordinates follow the actual pane. Trace a ray from the glass to
+// the first of the room's side walls, floor, ceiling and rear wall. Test
+// the nearer layers at their own depths so a curtain cannot slide on a sill.
+fn room_glass(v: Vary, n: V3, sight: V3) -> V3 {
+    let id: i32 = i_from_f(round_f(v.uv.z))
+    let shop: bool = id >= 5
+    let office: bool = id == 1
+    let seed: f32 = v.uv.w
+    let q: V2 = xy4(v.uv)
+    let axis: V3 = v3(n.z, 0.0, -n.x)
+    let face: f32 = max_f(0.045, dot3(n, sight))
+    let run: f32 = -dot3(axis, sight) / face
+    let rise: f32 = -sight.y / face
+    let ray: V2 = v2(run * select(1.17, 0.61, shop), rise)
+    let wall: V2 = v2(select(-0.246, 1.246, ray.x > 0.0), select(-0.394, 1.189, ray.y > 0.0))
+    let hor: f32 = abs_f(wall.x - q.x) / max_f(0.0001, abs_f(ray.x))
+    let ver: f32 = abs_f(wall.y - q.y) / max_f(0.0001, abs_f(ray.y))
+    let far: f32 = 1.20 + 0.54 * seed
+    let t: f32 = min_f(far, min_f(hor, ver))
+    let at: V2 = add2(q, mul2f(ray, t))
+    let space: V2 = v2(select(at.x, t, hor < ver && hor < far), select(at.y, t, ver < hor && ver < far))
+    let a: f32 = fract_f(seed * 131.34)
+    let b: f32 = fract_f(seed * 49.21)
+    let c: f32 = fract_f(seed * 16.715)
+    let lamp: f32 = select(0.188, 0.811, a > 0.52)
+    let key: V2 = sub2(space, v2(lamp, 0.26 + 0.54 * b))
+    let shade: f32 = 0.29 + 0.58 * exp_f(-1.79 * dot2(key, key))
+    if t == hor {
+        shade = shade * (0.77 + 0.29 * at.y) * (0.58 + 0.42 * smooth(0.03, 0.55, t))
+    } else if t == ver {
+        shade = shade * (0.51 + 0.24 * smooth(0.0, 0.7, t) + 0.48 * step_at(0.1, at.y))
+    } else {
+        let frame: f32 = rect_coverage(sub2(at, v2(0.66, 0.616)), v2(0.19, 0.142), 0.048)
+        shade = shade * (1.0 - frame * 0.58)
+    }
+    let mid: V2 = add2(q, mul2f(ray, min_f(0.451, t)))
+    let furniture: f32 = rect_coverage(sub2(mid, v2(1.0 - lamp, 0.067)), v2(0.441, 0.186), 0.043)
+    let spine: f32 = rect_coverage(sub2(mid, v2(lamp, 0.117)), v2(0.017, 0.31), 0.03)
+    let shade_cap: f32 = rect_coverage(sub2(mid, v2(lamp, 0.48)), v2(0.123 - (mid.y - 0.48) * 0.22, 0.097), 0.036)
+    if t > 0.45 && !office && !shop {
+        shade = shade * (1.0 - 0.84 * furniture) * (1.0 - 0.91 * spine)
+        shade = shade + shade_cap * (1.61 + 0.6 * a)
+    }
+    if office || shop {
+        let ceiling: f32 = 1.0 - smooth(0.019, 0.065, abs_f(mid.y - 0.814))
+        let counter: f32 = smooth(0.028, 0.1, mid.y - 0.105 * hash2(v2(floor_f(mid.x * 5.0), a)))
+        shade = shade * (0.137 + 0.87 * counter) + 1.12 * ceiling
+        if shop {
+            let glow: f32 = exp_f(-sq((mid.x - lamp) * 2.69) - sq((mid.y - 0.31) * 2.8))
+            let pendant: f32 = rect_coverage(sub2(q, v2(0.5 + (a - 0.5) * 0.24, 0.70)), v2(0.048, 0.069), 0.038)
+            shade = shade * (0.65 + 0.42 * glow) + 1.72 * pendant
+        }
+    }
+    let sheer: V2 = add2(q, mul2f(ray, 0.081))
+    if !shop && !office {
+        let draw: f32 = abs_f(sheer.x - 0.5 + 0.137 * (a - 0.5) + (sheer.y - 0.5) * 0.045)
+        let curtain: f32 = smooth(b * 0.39 - 0.035, b * 0.39 + 0.046, draw)
+        let folds: f32 = 0.72 + 0.17 * sin_f(31.0 * sheer.x) + 0.078 * sin_f(68.0 * sheer.x + a)
+        shade = mix(shade, folds * (0.25 + 0.46 * a), curtain)
+    }
+    if (c > 0.725 || office) && !shop {
+        let blind: f32 = smooth(b * 1.23 - 0.047, b * 1.23 + 0.042, sheer.y)
+        shade = mix(shade, 0.20 + 0.18 * a + 0.073 * cos_f(sheer.y * 41.0), blind)
+    }
+    let frame_width: f32 = select(0.062, 0.027, shop || office)
+    let casing: f32 = rect_coverage(sub2f(q, 0.5), splat2(0.5 - frame_width), 0.036)
+    let bar_y: f32 = select(0.54, 0.761, shop || office)
+    let bar: f32 = 1.0 - smooth(0.018, 0.058, abs_f(q.y - bar_y))
+    let split: f32 = select(0.0, 1.0 - smooth(0.008, 0.059, abs_f(q.x - 0.50)), id == 3 || shop || id == 0)
+    let pane: f32 = casing * (1.0 - 0.928 * max_f(bar, split))
+    let r: V3 = reflect3(neg3(sight), n)
+    let city_x: f32 = dot3(axis, v.pos) + 1.438 * dot3(axis, r)
+    let refl: V2 = v2(city_x * 11.0, (v.pos.y + r.y * 1.19) * 7.5)
+    let f: f32 = fifth(1.0 - sat(face))
+    let reflected: V3 = mix3(v3(0.005, 0.009, 0.017), v3(0.050, 0.104, 0.178),
+        sat(0.376 + 0.43 * r.y + 0.60 * hash2(v2(floor_f(city_x * 1.75), 189.0))))
+    let skyline: f32 = rect_coverage(sub2f(fract2(refl), 0.5), v2(0.27, 0.265), 0.115)
+    let lamp_color: V3 = select3(v3(0.61, 0.31, 0.088), v3(0.16, 0.42, 0.71), office)
+    let glint: V3 = mul3f(lamp_color, 0.094 * skyline * step_at(0.721, hash2(floor2(refl))))
+    let light: V3 = mul3f(xyz4(v.color), v.color.w * shade * (1.0 - 0.8 * f))
+    let reflection: V3 = add3(glint, mul3f(reflected, 0.43 + 0.92 * f + 0.29 * c))
+    let trim: V3 = add3(v3(0.006, 0.008, 0.010), mul3f(light, 0.038))
+    return mix3(trim, add3(light, reflection), pane)
+}

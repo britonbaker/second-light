@@ -1,0 +1,153 @@
+namespace bake
+
+// The same 16-float vertex contract as the native bgpu pipeline. All geometry
+// is constructed in metres, before the moving parts receive their world pose.
+struct Mesh {
+    v: Vec<f32>
+    i: Vec<u32>
+    casters: u32
+    common: u32
+}
+@derive(Copy)
+struct Paint {
+    tag: f64
+    part: f64
+    rgb: [f64;3]
+    power: f64
+    a: f64
+    b: f64
+}
+const PI:f64=3.141592653589793
+const TAU:f64=6.283185307179586
+const ORIGIN:[f64;3]=[0.0,0.0,0.0]
+const RIGHT:[f64;3]=[1.0,0.0,0.0]
+const UP:[f64;3]=[0.0,1.0,0.0]
+const FRONT:[f64;3]=[0.0,0.0,1.0]
+fn empty()->Mesh {
+    Mesh { v:Vec.with_capacity(1000000), i:Vec.with_capacity(186000), casters:0, common:0 }
+}
+fn count(m:Mesh)->u32 {(m.v.len()/16).to_u32()}
+fn linear(x:u32)->f64 {
+    let c=(x&255).to_f64()/255.0
+    if c<0.04045 {return c/12.92}
+    std.f64.pow(c*0.9478672986+0.0521327014,2.4)
+}
+fn coat(tag:f64,id:f64,rgb:u32,power:f64,a:f64,b:f64)->Paint {
+    Paint { tag:tag,part:id,rgb:[linear(rgb>>16),linear(rgb>>8),linear(rgb)],power:power,a:a,b:b }
+}
+fn lamp(rgb:u32,power:f64,id:f64)->Paint {
+    coat(if power>0.0 {11.0} else {10.0},id,rgb,power,0.0,0.0)
+}
+fn solid(rgb:u32)->Paint {lamp(rgb,0.0,0.0)}
+fn glow(rgb:u32,power:f64)->Paint {lamp(rgb,power,0.0)}
+fn vadd(a:[f64;3],b:[f64;3])->[f64;3] {[a[0]+b[0],a[1]+b[1],a[2]+b[2]]}
+fn diff(a:[f64;3],b:[f64;3])->[f64;3] {[a[0]-b[0],a[1]-b[1],a[2]-b[2]]}
+fn mul(a:[f64;3],s:f64)->[f64;3] {[a[0]*s,a[1]*s,a[2]*s]}
+fn dot(a:[f64;3],b:[f64;3])->f64 {a[0]*b[0]+a[1]*b[1]+a[2]*b[2]}
+fn cross(a:[f64;3],b:[f64;3])->[f64;3] {[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]}
+fn mag(a:[f64;3])->f64 {dot(a,a).sqrt()}
+fn norm(a:[f64;3])->[f64;3] {mul(a,1.0/std.num.max(1.0e-14,mag(a)))}
+fn shifted(a:[f64;3],n:[f64;3],s:f64)->[f64;3] {vadd(a,mul(n,s))}
+fn spin(p:[f64;3],axis:[f64;3],t:f64)->[f64;3] {
+    let c=t.cos()
+    shifted(shifted(mul(p,c),cross(axis,p),t.sin()),axis,dot(axis,p)*(1.0-c))
+}
+fn vertex(mut m:Mesh,p:[f64;3],n:[f64;3],u:f64,v:f64,s:Paint) {
+    for j in 0..3u64 {m.v.push(p[j].to_f32())}
+    m.v.push(s.tag.to_f32())
+    for j in 0..3u64 {m.v.push(n[j].to_f32())}
+    m.v.push(s.part.to_f32())
+    m.v.push(u.to_f32());m.v.push(v.to_f32())
+    m.v.push(s.a.to_f32());m.v.push(s.b.to_f32())
+    for j in 0..3u64 {m.v.push(s.rgb[j].to_f32())}
+    m.v.push(s.power.to_f32())
+}
+fn tri(mut m:Mesh,a:u32,b:u32,c:u32){m.i.push(a);m.i.push(b);m.i.push(c)}
+fn quad(mut m:Mesh,a:u32,b:u32,c:u32,d:u32) {
+    tri(mut m,a,b,d);tri(mut m,b,c,d)
+}
+fn card(mut m:Mesh,center:[f64;3],dx:[f64;3],dy:[f64;3],s:Paint) {
+    let k=count(m);let n=norm(cross(dx,dy))
+    for j in 0..4u64 {
+        let u=(j%2).to_f64();let v=1.0-(j/2).to_f64()
+        vertex(mut m,shifted(shifted(center,dx,u-0.5),dy,v-0.5),n,u,v,s)
+    }
+    quad(mut m,k,k+2,k+3,k+1)
+}
+fn faceAxis(face:u64)->[u64;3] {
+    if face<2 {return [2,1,0]}
+    if face<4 {return [0,2,1]}
+    [0,1,2]
+}
+fn positive(yes:bool)->f64 {if yes {1.0} else {-1.0}}
+fn oriented(mut m:Mesh,center:[f64;3],size:[f64;3],s:Paint,axis:[f64;3],angle:f64) {
+    let basis:[[f64;3];3]=[[1.0,0.0,0.0],[0.0,1.0,0.0],[0.0,0.0,1.0]]
+    for face in 0..6u64 {
+        let dims=faceAxis(face)
+        let x=dims[0];let y=dims[1];let z=dims[2]
+        let a=mul(basis[x],size[x]*positive(face!=0 && face!=5))
+        let b=mul(basis[y],size[y]*positive(face!=2))
+        let o=mul(basis[z],size[z]*0.5*positive(face%2==0))
+        card(mut m,vadd(center,spin(o,axis,angle)),spin(a,axis,angle),spin(b,axis,angle),s)
+    }
+}
+fn box(mut m:Mesh,p:[f64;3],size:[f64;3],s:Paint) {
+    oriented(mut m,p,size,s,UP,0.0)
+}
+fn bar(mut m:Mesh,a:[f64;3],b:[f64;3],r:f64,s:Paint) {
+    let d=diff(b,a);let dir=norm(d)
+    let axis=if dir[1].abs()>0.9999999999 {FRONT} else {norm(cross(UP,dir))}
+    oriented(mut m,mul(vadd(a,b),0.5),[r,mag(d),r],s,axis,std.f64.acos(std.num.clamp(dir[1],-1.0,1.0)))
+}
+
+// Arc-length UVs keep paint continuous across the rolled edges.
+fn arcUV(t:f64,side:f64,r:f64)->f64 {
+    let len=side-2.0*r+0.5*PI*r
+    let a=r*(0.25*PI-std.f64.atan(t.abs()))/len
+    if t<0.0 {a} else {1.0-a}
+}
+fn rounded(mut m:Mesh,p:[f64;3],size:[f64;3],steps:u64,r:f64,s:Paint) {
+    let n=2*steps+1
+    let corner:[u64;6]=[0,2,1,2,3,1]
+    for face in 0..6u64 {
+        let dims=faceAxis(face);let x=dims[0];let y=dims[1];let z=dims[2]
+        let sx=positive(face!=0 && face!=5);let sy=positive(face!=2)
+        for j in 0..n {
+            for i in 0..n {
+                for k in 0..6u64 {
+                    let a=i+corner[k]%2;let b=j+corner[k]/2
+                    let u=positive(a>steps);let v=positive(b<=steps)
+                    let tx=(a.to_f64()-0.5*n.to_f64()-0.5*u)/steps.to_f64()
+                    let ty=(0.5*n.to_f64()-b.to_f64()-0.5*v)/steps.to_f64()
+                    let normal:[f64;3]=[0.0,0.0,0.0];normal[x]=tx*sx;normal[y]=ty*sy;normal[z]=positive(face%2==0)
+                    let q:[f64;3]=[0.0,0.0,0.0]
+                    q[x]=(0.5*size[x]-r)*sx*u;q[y]=(0.5*size[y]-r)*sy*v;q[z]=(0.5*size[z]-r)*normal[z]
+                    let dir=norm(normal)
+                    let next=count(m);m.i.push(next)
+                    vertex(mut m,vadd(p,shifted(q,dir,r)),dir,arcUV(tx+u*1.0e-10,size[x],r),arcUV(ty+v*1.0e-10,size[y],r),s)
+                }
+            }
+        }
+    }
+}
+fn ring(mut m:Mesh,p:[f64;3],radius:f64,tube:f64,rows:u64,cols:u64,flat:bool,s:Paint) {
+    let start=count(m)
+    for j in 0..(rows+1) {
+        let v=j.to_f64()/rows.to_f64();let a=TAU*v
+        for i in 0..(cols+1) {
+            let u=i.to_f64()/cols.to_f64();let t=TAU*u
+            let out=[t.cos(),t.sin(),0.0]
+            let normal=shifted(mul(out,a.cos()),FRONT,a.sin())
+            let point=shifted(mul(out,radius),normal,tube)
+            if flat {
+                normal=[normal[0],-normal[2],normal[1]];point=[point[0],-point[2],point[1]]
+            }
+            vertex(mut m,vadd(p,point),normal,u,v,s)
+            if i>0 && j>0 {
+                let b=start+((j-1)*(cols+1)+i-1).to_u32()
+                let d=b+cols.to_u32()+2
+                quad(mut m,d-1,b,b+1,d)
+            }
+        }
+    }
+}

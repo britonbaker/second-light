@@ -1,0 +1,38 @@
+namespace shade
+
+// Reproduce Wasm f32 evaluation before GPU arithmetic can fuse a
+// multiply-add. 21 * 256 energy values followed by the exact transition
+// points and normalization. Build once, in the capture instance only.
+fn shutterSum()->f32 {
+    let total=0.0f32
+    for i in 0..21u32 {
+        let d=(i.to_f32()-10.0)/10.0
+        total+=1.0-0.81*d*d
+    }
+    total
+}
+fn exposureValue(index:u32)->f32 {
+    if index<5376 {
+        let d=((index/256).to_f32()-10.0)/10.0
+        let v=(index%256).to_f32()
+        let weight=1.0-0.81*d*d
+        return weight*v*v
+    }
+    let total=shutterSum()
+    if index==5633 {return total}
+    if index==5376 {return 0.0}
+    let k=(index-5376).to_f32()
+    let guess=(k-0.5)*(k-0.5)*total
+    let p=guess.to_bits()
+    while (std.f32.from_bits(p)/total).sqrt()+0.5<k {p+=1}
+    while (std.f32.from_bits(p-1)/total).sqrt()+0.5>=k {p-=1}
+    std.f32.from_bits(p)
+}
+test "All soft shutter boundaries match the Wasm exposure before and after rounding" {
+    let sum=shutterSum()
+    for i in 1..257u32 {
+        let v=exposureValue(5376+i)
+        assert (std.f32.from_bits(v.to_bits()-1)/sum).sqrt()+0.5<i.to_f32()
+        assert (v/sum).sqrt()+0.5>=i.to_f32()
+    }
+}

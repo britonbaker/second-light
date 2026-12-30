@@ -1,0 +1,91 @@
+namespace shade
+
+// Three shutter samples at the original 2176-square render size. Filter in
+// display space just like the film exporter, before the YUV conversion.
+// Lanczos-3 has radius 3 output pixels, or just over 6 source pixels.
+fn lanczos3(x: f32) -> f32 {
+    if abs_f(x) >= 3.0 {
+        return 0.0
+    }
+    if abs_f(x) < 0.0001 {
+        return 1.0
+    }
+    let t: f32 = 3.14159265359 * x
+    return 3.0 * sin_f(t) * sin_f(t / 3.0) / (t * t)
+}
+
+// The first pass averages the three exposures and filters only X into
+// a floating-point 1080 by 2176 surface. Keep the negative lobes intact.
+fn film_x(g: Frame, v: FullVary) -> V4 {
+    let size: f32 = g.u.options.z
+    let ratio: f32 = size / 1080.0
+    let center: f32 = v.pixel.x * ratio - 0.5
+    let base: f32 = floor_f(center)
+    let total: V3 = splat3(0.0)
+    let weight: f32 = 0.0
+    for i in -6i32..8i32 {
+        let j: f32 = base + f_from_i(i)
+        let k: f32 = lanczos3((center - j) / ratio)
+        let uv: V2 = v2((j + 0.5) / size, v.pixel.y / size)
+        let a: V3 = xyz4(sample_lod(g.src, uv, 0.0))
+        let b: V3 = xyz4(sample_lod(g.near_glow, uv, 0.0))
+        let c: V3 = xyz4(sample_lod(g.far_glow, uv, 0.0))
+        total = add3(total, mul3f(add3(add3(a, b), c), k))
+        weight = weight + k
+    }
+    return join3f(div3f(total, 3.0 * weight), 1.0)
+}
+
+// Resolve Y, then quantise once into the 1080-square readback target.
+fn film_y(g: Frame, v: FullVary) -> V4 {
+    let size: f32 = g.u.options.z
+    let ratio: f32 = size / 1080.0
+    let center: f32 = v.pixel.y * ratio - 0.5
+    let base: f32 = floor_f(center)
+    let total: V3 = splat3(0.0)
+    let weight: f32 = 0.0
+    for i in -6i32..8i32 {
+        let j: f32 = base + f_from_i(i)
+        let k: f32 = lanczos3((center - j) / ratio)
+        let uv: V2 = v2(v.pixel.x / 1080.0, (j + 0.5) / size)
+        let sample: V3 = xyz4(sample_lod(g.src, uv, 0.0))
+        total = add3(total, mul3f(sample, k))
+        weight = weight + k
+    }
+    return join3f(div3f(total, weight), 1.0)
+}
+
+// BT.709, limited range. The BGRA8 target stores four output bytes per
+// fragment. Its top 1080 rows are Y and the last 540 are interleaved CbCr.
+// Chroma is centred in each 2x2 block by the linear sampler.
+fn brightness(rgb: V3) -> f32 {
+    return dot3(rgb, v3(0.2126, 0.7152, 0.0722))
+}
+
+fn y_byte(g: Frame, x: f32, y: f32) -> f32 {
+    let pixel: V3 = xyz4(sample_lod(g.src, div2f(v2(x, y), 1080.0), 0.0))
+    return (16.0 + 219.0 * brightness(pixel)) / 255.0
+}
+
+fn uv_pair(g: Frame, x: f32, y: f32) -> V2 {
+    let rgb: V3 = xyz4(sample_lod(g.src, div2f(v2(x, y), 1080.0), 0.0))
+    let value: f32 = brightness(rgb)
+    let cb: f32 = (128.0 + 112.0 * (rgb.z - value) / 0.9278) / 255.0
+    let cr: f32 = (128.0 + 112.0 * (rgb.x - value) / 0.7874) / 255.0
+    return v2(cb, cr)
+}
+
+fn film_nv12(g: Frame, v: FullVary) -> V4 {
+    if g.u.options.z < 1.0 {
+        return splat4(0.0)
+    }
+    let x: f32 = 4.0 * floor_f(v.pixel.x)
+    let y: f32 = v.pixel.y
+    if y < 1080.0 {
+        return v4(y_byte(g, x + 2.5, y), y_byte(g, x + 1.5, y), y_byte(g, x + 0.5, y), y_byte(g, x + 3.5, y))
+    }
+    let row: f32 = (y - 1080.0) * 2.0
+    let first_uv: V2 = uv_pair(g, x + 1.0, row)
+    let next_uv: V2 = uv_pair(g, x + 3.0, row)
+    return v4(next_uv.x, first_uv.y, first_uv.x, next_uv.y)
+}

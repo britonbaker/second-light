@@ -1,0 +1,145 @@
+namespace shade
+
+// Run the actual shader functions as native Blood before code generation.
+// The fixture has identity transforms, a front-facing surface and one flake.
+// This exercises arithmetic, sampling, masking and the rendering entry points.
+// It does not emulate a rasterizer or claim bit parity for CPU transcendental math.
+fn solid_texel(c: V4, tiled: bool) -> Texture {
+    let mip = Mip { size: Dim {x: 1, y: 1}, pixels: Vec.filled(1, c) }
+    Texture { levels: Vec.filled(1, mip), tiled: tiled }
+}
+fn fixture() -> Frame {
+    let id = M4 { cols: [v4(1.0, 0.0, 0.0, 0.0), v4(0.0, 1.0, 0.0, 0.0),
+                         v4(0.0, 0.0, 1.0, 0.0), v4(0.0, 0.0, 0.0, 1.0)] }
+    let f = Fall { pos: v4(0.0, 0.0, 0.5, 0.013), settings: v4(0.4, 0.82, 0.77, 0.0) }
+    let u = Globals {
+        vp: id, light_vp: id, inv_vp: id,
+        eye: v4(0.17, 0.24, 1.5, 1.0), lamp: v4(0.0, 0.0, 1.0, 1.0),
+        axis: v4(0.0, 0.0, -1.0, 0.95), options: v4(2.0, 1.0, 1.0, 1.0),
+        box_center: A4 { items: [v4(0.0, 0.5, 0.0, 0.0); 5] },
+        box_half: A4 { items: [splat4(0.5); 5] },
+        model: Models { items: [id; 18] },
+        projector: v4(-1.68, 2.18, 2.65, 0.0), slide_axis: v4(0.0, 0.0, -1.0, 0.92), slide_vp: id
+    }
+    Frame {
+        u: u, falls: Falls { items: Vec.filled(1, f) },
+        shadow: solid_texel(splat4(1.0), false),
+        slide_shadow: solid_texel(splat4(1.0), false),
+        atlas: solid_texel(v4(0.18, 0.56, 0.8, 1.0), true),
+        paint: solid_texel(v4(0.9, 0.4, 0.0, 1.0), true),
+        grip: solid_texel(splat4(0.7), true), button_tex: solid_texel(splat4(0.5), true),
+        tracks: solid_texel(v4(0.2, 0.3, 0.1, 1.0), true),
+        src: solid_texel(v4(0.25, 0.3, 0.35, 1.4), false),
+        near_glow: solid_texel(splat4(0.04), false), far_glow: solid_texel(splat4(0.03), false),
+        dx: v2(0.001, 0.0), dy: v2(0.0, 0.001)
+    }
+}
+fn near_f(x: f32, y: f32) -> bool { abs_f(x - y) < 0.00001 }
+fn sane(v: V4) -> bool {
+    let m = abs_f(v.x) + abs_f(v.y) + abs_f(v.z)
+    m > 0.0 && m < 100.0 && v.w >= 0.0 && v.w < 20.0
+}
+fn test_sampling() -> u8 {
+    let l0 = Mip { size: Dim {x: 2, y: 2}, pixels: Vec.filled(4, splat4(0.0)) }
+    l0.pixels[0] = splat4(1.0)
+    let t = Texture { levels: Vec.new(), tiled: false }
+    t.levels.push(l0)
+    t.levels.push(Mip { size: Dim {x: 1, y: 1}, pixels: Vec.filled(1, splat4(0.75)) })
+    if !near_f(sample_lod(t, splat2(0.5), 0.0).x, 0.25) { return 10 }
+    if !near_f(sample_lod(t, splat2(0.5), 0.5).x, 0.50) { return 11 }
+    if !near_f(compare_depth(t, splat2(0.5), 0.5), 0.25) { return 12 }
+    if !near_f(sample_lod(t, v2(-0.25, 0.25), 0.0).x, 1.0) { return 13 }
+    t.tiled = true
+    if !near_f(sample_lod(t, v2(-0.25, 0.25), 0.0).x, 0.0) { return 14 }
+    0
+}
+
+fn check_kernels() -> u8 {
+    let sampler_test = test_sampling()
+    if sampler_test != 0 { return sampler_test }
+    let g = fixture()
+    let front = v3(0.0, 0.0, 0.5)
+    if !near_f(cone(g, front), 1.0) || !near_f(cone(g, v3(1.0, 0.0, 0.5)), 0.0) { return 20 }
+    if !near_f(cone(g, v3(0.0, 0.0, -7.0)), 0.0) { return 21 }
+    if !near_f(visibility(g, front, splat3(0.0)), 1.0) { return 22 }
+    let a = Input {pos: join3f(front, 1.0), nor: v4(0.0, 0.0, 1.0, 0.0),
+                   uv: v4(0.5, 0.5, 0.0, 0.0), color: splat4(0.75)}
+    if !near_f(depth_vertex(g, a, 0u32).z, 0.5) { return 23 }
+    let v = vertex(g, a)
+    if v.kind != 1 || !near_f(v.normal.z, 1.0) || !near_f(v.pos.z, 0.5) { return 24 }
+    let city_pixel = fragment(g, v)
+    if !sane(city_pixel) { return 25 }
+    g.u.options.x = 1.0
+    let chart = fragment(g, v)
+    if !sane(chart) || near_f(chart.z, city_pixel.z) { return 26 }
+    g.u.options.x = 3.0
+    let print_pixel = fragment(g, v)
+    if !sane(print_pixel) || near_f(chart.x, print_pixel.x) { return 27 }
+    g.u.options.x = 2.0
+    let bank = v
+    bank.kind = 12
+    if !sane(fragment(g, bank)) { return 28 }
+    g.u.lamp.w = 0.0
+    if !near_f(cone(g, front), 0.0) || fragment(g, bank).w >= 0.0 { return 29 }
+    g.u.lamp.w = 1.0
+    let snow = flurry(g, 0, 0)
+    snow.uv = splat2(0.0)
+    if !sane(precipitate(g, snow)) { return 30 }
+    snow.p.x = 0.7
+    if precipitate(g, snow).w >= 0.0 { return 31 }
+    snow.p = front
+    snow.settings.w = 1.0
+    if !sane(precipitate(g, snow)) { return 32 }
+    g.shadow = solid_texel(splat4(0.25), false)
+    if precipitate(g, snow).w >= 0.0 || !near_f(visibility(g, front, splat3(0.0)), 0.0) { return 33 }
+    g.shadow = solid_texel(splat4(1.0), false)
+    let spark = dust(g, 0, 2)
+    if mote(g, spark).w >= 0.0 { return 34 }
+    spark.world = front
+    spark.xy = splat2(0.0)
+    spark.amount = 0.6
+    if !near_f(mote(g, spark).x, 0.6) { return 35 }
+    let quad = screen(1)
+    if !near_f(quad.uv.x, 2.0) || !near_f(quad.uv.y, 0.0) { return 36 }
+    quad.uv = splat2(0.5)
+    if !near_f(pyramid(g, quad).x, 0.25) { return 37 }
+    if !sane(finish(g, quad)) { return 38 }
+    g.u.options.z = 2176.0
+    quad.pixel = v4(525.5, 524.5, 0.0, 1.0)
+    if !near_f(film_x(g, quad).x, (0.25 + 0.04 + 0.03) / 3.0) { return 39 }
+    if !near_f(film_y(g, quad).z, 0.35) { return 40 }
+    if !near_f(lanczos3(0.0), 1.0) || lanczos3(3.1) != 0.0 { return 41 }
+    g.src = solid_texel(splat4(0.0), false)
+    if !near_f(film_nv12(g, quad).x, 16.0 / 255.0) { return 42 }
+    g.src = solid_texel(splat4(1.0), false)
+    if !near_f(film_nv12(g, quad).w, 235.0 / 255.0) { return 43 }
+    quad.pixel.y = 1080.5
+    if !near_f(film_nv12(g, quad).y, 128.0 / 255.0) { return 44 }
+    g.src = solid_texel(v4(1.0, 0.0, 0.0, 1.0), false)
+    let chroma = film_nv12(g, quad)
+    if !near_f(chroma.w, 240.0 / 255.0) || chroma.x > 0.41 || chroma.x < 0.39 { return 45 }
+    g.u.options.x = 4.0
+    if !sane(fragment(g, v)) || !sane(finish(g, quad)) { return 46 }
+    // The dedicated creature pass has its own entry points. Exercise the
+    // complete three-row skin transform and material before emitting WGSL.
+    let bone0=Fall {pos:v4(1.0,0.0,0.0,0.0),settings:v4(0.0,1.0,0.0,0.0)}
+    let bone1=Fall {pos:v4(0.0,0.0,1.0,0.0),settings:splat4(0.0)}
+    g.falls.items=Vec.filled(2,bone0)
+    g.falls.items[1]=bone1
+    g.u.box_center.items[3].w=1.0
+    let body=Input {pos:join3f(front,13.0),nor:v4(0.0,0.0,1.0,2.0),
+        uv:v4(255.0,0.0,0.0,0.0),color:v4(0.92,0.05,0.12,0.0)}
+    let face=wide_vertex(g,body)
+    if !near_f(wide_mask(face).x,0.92) || !sane(wide_fragment(g,face)) {return 55}
+    let eye=face
+    eye.color.w=1.0
+    if !sane(wide_fragment(g,eye)) {return 56}
+    eye.pos.x=0.8
+    if wide_fragment(g,eye).w>=0.0 {return 57}
+    // The survey block is one unit high. In face space the joint with
+    // the floor is at -0.50. Test both the arrival and the stopping point.
+    if rivulets(v2(0.034, -0.498), 5.0).x > 0.05 || rivulets(v2(0.034, -0.498), 6.57).x < 0.62 { return 47 }
+    if rivulets(v2(0.034, -0.55), 6.57).x > 0.05 { return 58 }
+    if !near_f(film_sample(g, splat2(0.0)), 1.0) { return 48 }
+    0
+}

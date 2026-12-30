@@ -1,0 +1,156 @@
+namespace projection
+
+// The panel is a vector display list expressed as SVG paths and accessible
+// buttons. Emit it only on state changes into caller-owned Wasm memory.
+// No external text, markup, or dynamic script enters this buffer.
+priv fn textAt(mut dst:[u8],mut at:u64,t:str) {
+    if at+t.len()>dst.len() {at=dst.len()+1;return}
+    for i in 0..t.len() {dst[at+i]=t.byte(i)}
+    at+=t.len()
+}
+priv fn numberAt(mut dst:[u8],mut at:u64,value:f32) {
+    let n=std.num.clamp(value.round(),0.0,99999.0).to_u32()
+    let div=10000u32
+    while div>1 && n<div {div/=10}
+    while div>0 {
+        if at>=dst.len() {at=dst.len()+1;return}
+        dst[at]=((n/div)%10+48).to_u8()
+        at+=1;div/=10
+    }
+}
+priv fn bounds(mut dst:[u8],mut at:u64,x:f32,y:f32,w:f32,h:f32) {
+    textAt(mut dst,mut at," style='left:")
+    numberAt(mut dst,mut at,x)
+    textAt(mut dst,mut at,"px;top:")
+    numberAt(mut dst,mut at,y)
+    textAt(mut dst,mut at,"px;width:")
+    numberAt(mut dst,mut at,w)
+    textAt(mut dst,mut at,"px;height:")
+    numberAt(mut dst,mut at,h)
+    textAt(mut dst,mut at,"px'")
+}
+priv fn placeRect(mut dst:[u8],mut at:u64,c:[f32],id:u64) {
+    let i=96+4*id
+    bounds(mut dst,mut at,c[i],c[i+1],c[i+2],c[i+3])
+}
+priv fn button(mut dst:[u8],mut at:u64,c:[f32],id:u64,name:str,label:str,kind:str) {
+    textAt(mut dst,mut at,"<button type='button' id='")
+    textAt(mut dst,mut at,name)
+    textAt(mut dst,mut at,"' class='")
+    textAt(mut dst,mut at,kind)
+    textAt(mut dst,mut at,"' data-action='")
+    numberAt(mut dst,mut at,id.to_f32())
+    textAt(mut dst,mut at,"' aria-label='")
+    textAt(mut dst,mut at,label)
+    textAt(mut dst,mut at,"' title='")
+    textAt(mut dst,mut at,label)
+    textAt(mut dst,mut at,"'")
+    placeRect(mut dst,mut at,c,id)
+}
+priv fn icon(mut dst:[u8],mut at:u64,c:[f32],id:u64,name:str,label:str,path:str,solid:bool) {
+    button(mut dst,mut at,c,id,name,label,"icon")
+    textAt(mut dst,mut at,"><svg aria-hidden='true' viewBox='0 0 24 24'><path d='")
+    textAt(mut dst,mut at,path)
+    if solid {textAt(mut dst,mut at,"' fill='currentColor")}
+    textAt(mut dst,mut at,"'/></svg></button>")
+}
+priv fn choice(mut dst:[u8],mut at:u64,c:[f32],id:u64,name:str,label:str,on:bool) {
+    button(mut dst,mut at,c,id,name,label,"pick")
+    if id!=11 && id!=15 {
+        textAt(mut dst,mut at,if on {" aria-pressed='true'"} else {" aria-pressed='false'"})
+    }
+    textAt(mut dst,mut at,">")
+    textAt(mut dst,mut at,label)
+    textAt(mut dst,mut at,"</button>")
+}
+priv fn topLine(mut dst:[u8],mut at:u64,c:[f32],s:[f32]) {
+    if c[150]==0.0 {return}
+    let slim=c[26]>0.0 && c[150]<=60.0
+    if c[25]-c[56]-c[58]>=438.0 {textAt(mut dst,mut at,"<h1><svg viewBox='0 0 28 24' aria-hidden='true'><path d='M3 12h21M8 8l14-5M8 16l14 5'/></svg>SECOND LIGHT</h1>")}
+    button(mut dst,mut at,c,13,"meter","Toggle frame rate (P)",if slim {"meter side"} else if c[27]==0.0 {"meter float"} else {"meter"})
+    textAt(mut dst,mut at,if c[80]!=0.0 {" aria-pressed='true'"} else {" aria-pressed='false'"})
+    if s[1]==FEATURE.to_f32() && s[9]==0.0 && s[4]==0.0 && c[80]==0.0 && c[3]==0.0 && c[87]!=1.0 && c[2]==0.0 {
+        textAt(mut dst,mut at,"><span id='status' data-film>")
+    } else {textAt(mut dst,mut at,"><span id='status'>")}
+    if c[80]!=0.0 {
+        if c[16]!=0.0 && c[83]>0.0 {numberAt(mut dst,mut at,c[83])}
+        else {textAt(mut dst,mut at,"--")}
+        textAt(mut dst,mut at,if slim {" FPS<br>"} else {" FPS &#183; "})
+        numberAt(mut dst,mut at,c[91])
+        textAt(mut dst,mut at," x ")
+        numberAt(mut dst,mut at,c[92])
+    } else if slim {
+        textAt(mut dst,mut at,"FPS")
+    } else {
+        textAt(mut dst,mut at,if c[87]==1.0 && s[10]==0.0 {"Sound blocked"} else if s[4]!=0.0 {"Paused"} else if s[11]!=0.0 && s[10]==0.0 {"Room only"}
+            else if s[9]!=0.0 {"Manual"} else {"Auto"})
+    }
+    textAt(mut dst,mut at,"</span></button>")
+}
+priv fn guide(mut dst:[u8],mut at:u64,c:[f32],s:[f32]) {
+    let short=c[155]<356.0
+    textAt(mut dst,mut at,"<div role='dialog' aria-modal='true' aria-label='Controls'><aside id='help'")
+    placeRect(mut dst,mut at,c,14)
+    textAt(mut dst,mut at,"><h2>Take the flashlight</h2>")
+    if c[155]>266.0 {
+        textAt(mut dst,mut at,"<p>Move your mouse or drag to aim. Click or tap to switch. On the tiles, light the left cube.</p>")
+    }
+    if !short {
+        textAt(mut dst,mut at,"<p><b>Shift + drag</b> Orbit &nbsp; <b>R</b> Replay<br><b>Space</b> Pause &nbsp; <b>P</b> Frame rate<br><b>M</b> Mute &nbsp; <b>F</b> Lamp &nbsp; <b>A</b> Room &nbsp; <b>H</b> HUD</p>")
+    }
+    textAt(mut dst,mut at,"</aside>")
+    icon(mut dst,mut at,c,8,"close","Close controls","M6 6l12 12M18 6 6 18",false)
+    if c[159]>0.0 {
+        choice(mut dst,mut at,c,15,"district",if c[2]>0.0 {"Explore snow city"} else {"Explore snow city &#183; C"},false)
+    }
+    choice(mut dst,mut at,c,9,"cut","Film &#183; 20s",s[1]==FEATURE.to_f32())
+    choice(mut dst,mut at,c,10,"layers","Handheld &#183; 13s",s[1]==5.0)
+    choice(mut dst,mut at,c,11,"lamp",if s[3]==0.0 {"Turn light off"} else {"Turn light on"},false)
+    choice(mut dst,mut at,c,12,"room","Room only",s[11]!=0.0)
+    textAt(mut dst,mut at,"</div>")
+}
+@export("projection_panel")
+pub fn panelApi(mut dst:[u8],c:[f32],s:[f32])->u32 {
+    panel(mut dst,c,s)
+}
+priv fn panel(mut dst:[u8],c:[f32],s:[f32])->u32 {
+    if dst.len()<1024 || c.len()<160 || s.len()<32 {return 0}
+    let at=0u64
+    let running=c[0]>0.0 && s[4]==0.0
+    if c[95]!=0.0 && running && c[3]==0.0 {textAt(mut dst,mut at,"<div hidden></div>");return at.to_u32()}
+    let p="M6 4l13 8-13 8z"
+    if c[3]>0.0 {textAt(mut dst,mut at,"<div inert>")}
+    topLine(mut dst,mut at,c,s)
+    if !running {
+        let label=if c[0]==0.0 {"Play demo"} else {"Resume"}
+        button(mut dst,mut at,c,7,"entry",label,"play")
+        textAt(mut dst,mut at,"><svg viewBox='0 0 24 24' aria-hidden='true'><path d='M6 4l13 8-13 8z' fill='currentColor'/></svg>")
+        textAt(mut dst,mut at,label)
+        if c[0]==0.0 && c[25]>=301.0 {textAt(mut dst,mut at,if s[1]==5.0 {"<small>0:13</small>"} else {"<small>0:20</small>"})}
+        textAt(mut dst,mut at,"</button>")
+    }
+    icon(mut dst,mut at,c,2,"toggle",if running {"Pause"} else if c[0]>0.0 {"Resume"} else {"Play"},
+        if running {"M6.5 5h3v14h-3zM14.5 5h3v14h-3z"} else {p},true)
+    icon(mut dst,mut at,c,3,"replay","Replay","M3.5 10a8.7 8.7 0 1 1 1.3 7.6M3.5 4.4V10H9",false)
+    icon(mut dst,mut at,c,4,"sound",if c[87]==2.0 {"Enable sound"} else if s[10]>0.0 {"Unmute"} else if c[87]>0.0 {"Retry sound"} else {"Mute"},
+        if s[10]>0.0 || c[87]>0.0 {"M3 9h4l5-4v14l-5-4H3zM16 9l6 6m0-6-6 6"}
+        else {"M3 9h4l5-4v14l-5-4H3zM15.8 8.4a5.2 5.2 0 0 1 0 7.2M19 5a10.2 10.2 0 0 1 0 14"},false)
+    icon(mut dst,mut at,c,5,"info","Controls","M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M9.25 9a2.82 2.82 0 1 1 4.3 2.47Q12 12.4 12 13.8M12 17h.01",false)
+    if c[5]>0.0 {
+        icon(mut dst,mut at,c,6,"expand",if c[4]>0.0 {"Exit full screen"} else {"Full screen"},
+            if c[4]>0.0 {"M8 4v5H3m18 0h-5V4M3 15h5v5m8 0v-5h5"}
+            else {"M3 9V4h5m8 0h5v5m0 6v5h-5M8 20H3v-5"},false)
+    }
+    if c[22]>172.0 {
+        textAt(mut dst,mut at,"<div id='hint' aria-hidden='true'>")
+        if s[3]!=0.0 {textAt(mut dst,mut at,if c[2]>0.0 {"Tap for light"} else {"Click for light"})}
+        else if c[2]>0.0 {textAt(mut dst,mut at,if s[9]>0.0 {"Tap to switch"} else {"Drag to aim &nbsp; / &nbsp; Tap to switch"})}
+        else if c[26]>0.0 {textAt(mut dst,mut at,"Click to switch")}
+        else {
+            textAt(mut dst,mut at,if s[9]!=0.0 {"Click to switch &nbsp; / &nbsp; R to replay"} else {"Move to aim &nbsp; / &nbsp; Click to switch"})
+        }
+        textAt(mut dst,mut at,"</div>")
+    }
+    if c[3]>0.0 {textAt(mut dst,mut at,"</div>");guide(mut dst,mut at,c,s)}
+    if at>dst.len() {0} else {at.to_u32()}
+}

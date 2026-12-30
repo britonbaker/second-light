@@ -1,0 +1,132 @@
+namespace shade
+
+// Transform one particle from the motion simulation. Defocus depends on distance.
+fn flurry(g: Frame, id: u32, i: u32) -> Flurry {
+    let part: Fall = particle(g.falls, i)
+    let uv: V2 = sub2f(mul2f(v2(f_from_u((id << 1u32) & 2u32), f_from_u(id & 2u32)), 2.0), 1.0)
+    let p: V3 = xyz4(part.pos)
+    let size: f32 = part.pos.w
+    let s: V4 = part.settings
+    let kind: i32 = i_from_f(s.w)
+    let co: f32 = cos_f(s.x)
+    let si: f32 = sin_f(s.x)
+    let eye_dist: f32 = length3(sub3(p, xyz4(g.u.eye)))
+    let defocus: f32 = (1.0 - smooth(8.0, 11.65, eye_dist)) * (1.0 - step_at(0.5, s.w))
+    if g.u.eye.w < 0.0 {
+        defocus = (1.0 - smooth(2.42, 6.87, eye_dist)) * (1.0 - step_at(0.5, s.w))
+    }
+    let clip: V4 = project(g.u.vp, join3f(p, 1.0))
+    if kind == 1 {
+        // Parametric rain, aligned with the actual flight direction.
+        p = add3(p, mul3f(mul3f(v3(-0.195, 1.0, -0.055), uv.y), s.z))
+        clip = project(g.u.vp, join3f(p, 1.0))
+        clip.x = clip.x + uv.x * 4.33148 * size * box(g.u.box_half, 2).w
+    } else if kind == 2 {
+        p = add3(p, mul3f(v3(uv.x, 0.0, uv.y), size))
+        clip = project(g.u.vp, join3f(p, 1.0))
+    } else {
+        let scale: f32 = select(0.82, 0.93, g.u.eye.w < 0.0)
+        let radius: f32 = size * (1.0 + 0.96 * defocus) * select(scale, 0.396, g.u.eye.w < -1.5)
+        let q: V2 = v2(uv.x, uv.y * s.z)
+        let turn: V2 = v2(co * q.x - si * q.y, si * q.x + co * q.y)
+        clip = add4(clip, join2ff(mul2f(mul2f(mul2(turn, v2(box(g.u.box_half, 2).w, box(g.u.box_half, 3).w)), radius), 4.33148), 0.0, 0.0))
+    }
+    return make_flurry(clip, uv, p, s, v2(defocus, size))
+}
+
+// Reject pixels outside the light and behind occluders before calculating a particle colour.
+fn precipitate(g: Frame, v: Flurry) -> V4 {
+    let r2: f32 = dot2(v.uv, v.uv)
+    if r2 >= 1.0 {
+        return killed()
+    }
+    let p: V3 = v.p
+    let s: V4 = v.settings
+    let lit: f32 = visibility(g, p, splat3(0.0)) * smooth(g.u.axis.w - 0.0008, g.u.axis.w + 0.0004,
+        angular(g, p))
+    if g.u.eye.w < 0.0 {
+        let lamps: V4 = table_lamps(g, p, splat3(0.0), false)
+        let eye_depth: f32 = distance3(p, xyz4(g.u.eye))
+        let clear: f32 = select(smooth(2.01, 3.29, eye_depth), smooth(1.37, 2.45, eye_depth), g.u.eye.w < -1.5)
+        lit = sat(lamps.x + lamps.y * 0.73 + lamps.z * 0.65 + lamps.w * 0.82) * clear
+    }
+    if lit < 0.002 {
+        return killed()
+    }
+    let near_wheel: f32 = exp_f(-2.5 * length3(sub3(p, v3(-0.99, 0.51, 1.97))))
+    if g.u.eye.w < 0.0 {
+        near_wheel = exp_f(-2.5 * length3(sub3(p, xyz4(column(model(g.u.model, 7), 3)))))
+    }
+    let signum: f32 = exp_f(-3.0 * length3(sub3(p, v3(-2.527, 0.602, 0.12))))
+    let marquee: f32 = exp_f(-3.76 * length3(sub3(p, v3(-0.766, 0.204, 0.234))))
+    let blue: f32 = exp_f(-2.0 * length3(sub3(p, v3(-2.081, 0.49, -2.419))))
+    let warmth: f32 = sat(1.85 * near_wheel + 1.56 * signum + 1.25 * marquee)
+    let tint: V3 = add3(mix3(v3(0.70, 0.83, 1.08), v3(1.75, 1.02, 0.45), warmth),
+        mul3f(v3(0.09, 0.26, 0.44), blue))
+    let a: f32 = lit * s.y
+    if s.w == 2.0 {
+        let ring: f32 = 1.0 - smooth(0.04, 0.23, abs_f(sqrt_f(r2) - 0.77))
+        return join3f(mul3f(tint, a * ring * 0.43), 0.0)
+    }
+    if s.w == 1.0 {
+        let streak: f32 = (1.0 - smooth(0.04, 0.93, abs_f(v.uv.x))) * (1.0 - smooth(0.23, 1.0,
+            abs_f(v.uv.y))) * (0.94 - 0.38 * v.uv.y)
+        return join3f(mul3f(mul3f(mul3f(tint, a), streak), 0.83), a * streak * 0.22)
+    }
+    if s.w == 3.0 {
+        return join3f(mul3f(tint, a * 0.65 * sq(1.0 - r2)), 0.0)
+    }
+    let blur: f32 = v.focus.x
+    let rel: f32 = sat((v.focus.y - 0.004) / 0.017)
+    // Luminous cores tumble within irregular, softly defocused silhouettes.
+    let q: V2 = v.uv
+    let petal: f32 = 3.0 * q.x * q.y + (q.y * q.y - q.x * q.x) * q.x
+    let shape: f32 = r2 + (0.16 - 0.12 * blur) * petal
+    let disk: f32 = 1.0 - smooth(0.07, 0.66, shape)
+    let veil: f32 = sq(1.0 - r2)
+    let alpha: f32 = a * mix(0.74 * disk + 0.23 * veil, veil * select(0.64, 0.46, g.u.eye.w < -1.5), blur)
+    let edge: f32 = pow_f(sat(1.0 - r2), 5.0)
+    let light: V3 = mul3f(tint, alpha * (1.10 + 0.10 * rel) + a * 0.29 * edge)
+    return join3f(light, sat(0.87 * alpha))
+}
+
+// Shade the modelled snowbanks with roof glints, coloured light and a slushy road edge.
+fn frost(g: Frame, p: V3, n: V3, v: V3, l: V3, depth: f32, roof: bool) -> V3 {
+    let q: V2 = xz3(p)
+    let up: f32 = sat(dot3(n, normalize3(v3(-0.41, 0.8, -0.59))))
+    let rim: f32 = sat(dot3(n, l))
+    let drift: f32 = noise2(mul2f(q, 13.0)) * 0.51 + noise2(mul2f(q, 33.0)) * 0.32 + noise2(mul2f(q,
+        81.0)) * 0.17
+    let shade: V3 = mix3(v3(0.029, 0.072, 0.155), v3(0.39, 0.552, 0.81), 0.38 * up + 0.29 * rim + 0.33 * drift)
+    let fill: V3 = add3f(mul3f(v3(0.033, 0.065, 0.145), 1.0 - rim), 0.024 * rim)
+    let snow: V3 = add3(shade, fill)
+    let cell: V2 = floor2(mul2f(q, 102.0))
+    let grain: f32 = hash2(cell)
+    let fleck: f32 = hash2(floor2(mul2f(q, 253.0))) - 0.5
+    let facet: V3 = normalize3(add3(n, mul3f(v3(hash2(add2f(cell, 0.7)) - 0.5, 0.2,
+        hash2(sub2f(cell, 1.7)) - 0.5), 1.4)))
+    let glint: f32 = pow_f(sat(dot3(facet, normalize3(add3(v, l)))), 256.0) * smooth(0.48, 0.93, grain)
+    let plan: V3 = street_light(g, q)
+    let occlusion: f32 = 0.095 + 0.905 * plan.x
+    let sky: V3 = mul3f(mul3(snow, v3(0.63, 0.704, 0.814)), occlusion)
+    let pixels: f32 = 0.86 + 0.136 * drift + 0.048 * grain + 0.089 * fleck
+    let icy: f32 = smooth(0.0003, 0.016, depth + 0.0047 * (drift - 0.50))
+    let sheen: V3 = mul3f(v3(0.83, 1.086, 1.29), glint * 1.68 * occlusion)
+    let streetlamp: V3 = mul3f(sodium(plan), (0.56 + 0.36 * plan.x) * select(0.678, 0.85, roof))
+    let top: V3 = add3(mul3f(sky, 0.49 + 0.41 * icy), streetlamp)
+    let color: V3 = add3(mul3f(top, pixels), sheen)
+    if !roof {
+        let d: V2 = crossings(q)
+        let dv: f32 = min_f(abs_f(d.x), abs_f(d.y))
+        let street: V3 = roads(g, p)
+        let grit: f32 = noise2(mul2f(q, 92.0)) - 0.5
+        let rimfield: f32 = noise2(mul2f(q, 18.7))
+        let border: f32 = smooth(0.194, 0.282, dv + 0.062 * (rimfield - 0.39) + 0.029 * grit)
+        let film: f32 = sat(smooth(0.0015, 0.021, depth + 0.0045 * grit + 0.006 * (drift - 0.5)) + border * 0.18)
+        let crust: f32 = mix(0.41, 1.0, border) * film
+        let tint: V3 = wheel_glow(g, q)
+        let sparkle: V3 = add3(mul3f(color, 0.755), mul3f(tint, 0.71))
+        color = mix3(street, sparkle, crust)
+    }
+    return color
+}

@@ -1,0 +1,56 @@
+namespace exposure
+
+test "Two by two BGRA blocks keep limited-range black, white and neutral chroma" {
+    let samples:[u8;16]=[0;16]
+    let out:[u8;6]=[0;6]
+    toYuv(samples,mut out,2,2)
+    for i in 0..4u64 {assert out[i]==16}
+    assert out[4]==128 && out[5]==128
+    for i in 0..16u64 {samples[i]=255}
+    toYuv(samples,mut out,2,2)
+    for i in 0..4u64 {assert out[i]==235}
+    assert out[4]==128 && out[5]==128
+}
+test "Invalid frame lengths are refused before work begins" {
+    let pixels:[u8;4]=[0;4]
+    let frame:[u8;6]=[7;6]
+    assert expose(mut pixels,mut frame)==0
+    assert frame[0]==7
+}
+
+test "The shorter crossing exposure stays centred on every frame" {
+    for i in 0..390u32 {
+        let n=sampleCount(i)
+        let a=shutterTime(i,0)
+        let b=shutterTime(i,n-1)
+        assert a<b && (a+b-(2.0*i.to_f64()+1.0)/30.0).abs()<0.000001
+        if i==238 {assert n==21 && b-a>0.0027 && b-a<0.0031}
+        if i==31 {assert n==3 && b-a>0.011}
+    }
+}
+
+test "Each crossing covers 26 ms of motion without advancing the central contact" {
+    for i in [236u32,332u32] {
+        let a=shutterTime(i,0)+actorOffset(i,0)
+        let b=shutterTime(i,20)+actorOffset(i,20)
+        assert b-a>0.026 && b-a<0.0261
+        assert (a+b-2.0*shutterTime(i,10)).abs()<0.000001
+        assert actorOffset(i,10).abs()<0.000001
+    }
+    assert actorOffset(35,1)==0.0
+}
+
+test "The full shot and its silent opening agree, with a long actor-only exposure on both passes" {
+    for i in 0..480u32 {
+        let n=squareSamples(i)
+        let start=squareTime(i,0)
+        let last=squareTime(i,n-1)
+        let a=start+squareActor(i,0)
+        let b=last+squareActor(i,n-1)
+        assert (a+b-(2.0*i.to_f64()+1.0)/24.0).abs()<0.000001
+        if i<160 {assert n==1 && a==b}
+        if i==375 || i==448 {assert n==21 && b-a>0.0278 && b-a<0.0281 && last-start<0.0063}
+        if i==324 {assert n==21 && a==start && b==last}
+        if i==237 {assert n==3 && a==start && b==last}
+    }
+}

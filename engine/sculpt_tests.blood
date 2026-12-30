@@ -1,0 +1,53 @@
+namespace projection
+
+test "Wide is reproducible, uses the whole rig, and accepts an index offset" {
+    let v:Vec<f32>=Vec.filled(16*ACTOR_VERTS,0.0)
+    let w:Vec<f32>=Vec.filled(16*ACTOR_VERTS,-7.0)
+    let f:Vec<u32>=Vec.filled(ACTOR_IDS,0)
+    let g:Vec<u32>=Vec.filled(ACTOR_IDS,0)
+    assert designWide(mut v,mut f,0,9614,1.0)
+    assert designWide(mut w,mut g,252333,9614,1.0)
+    for i in 0..v.len() {assert v[i]==w[i]}
+    for i in 0..ACTOR_IDS {
+        assert f[i]<ACTOR_VERTS.to_u32() && g[i]==f[i]+252333
+    }
+    let hits=[0u32;18]
+    for i in 0..ACTOR_VERTS {
+        let a=i*16
+        let sum=0u32
+        for j in 0..4u64 {
+            let joint=v[a+8+j].to_u32()
+            let bone=(joint>>8).to_u64()
+            let weight=joint&255
+            hits[bone]+=weight
+            sum+=weight
+        }
+        assert sum==255
+        assert v[a+3]==13.0 && v[a+7]==2.0
+        let normal=[v[a+4],v[a+5],v[a+6]]
+        assert (dot(normal,normal)-1.0).abs()<0.00001
+    }
+    for i in 0..18u64 {assert hits[i]>0}
+}
+test "Seed changes surface detail, never the irises, character size or topology" {
+    let v:Vec<f32>=Vec.filled(16*ACTOR_VERTS,0.0)
+    let w:Vec<f32>=Vec.filled(16*ACTOR_VERTS,0.0)
+    let f:Vec<u32>=Vec.filled(ACTOR_IDS,0)
+    let g:Vec<u32>=Vec.filled(ACTOR_IDS,0)
+    assert !designWide(mut w,mut g,0,0,1.6)
+    assert !designWide(mut w,mut g,0,0,-1.0)
+    assert !designWide(mut w,mut g,4294967295,0,1.0)
+    assert designWide(mut v,mut f,0,0,0.0)
+    for seed in [42u32,9999,4294967295] {
+        assert designWide(mut w,mut g,0,seed,1.5)
+        let count=0u64
+        for i in 0..BODY_COUNT {
+            let a=i*16
+            if w[a]!=v[a] {count+=1}
+            assert w[a].abs()<5.7 && w[a+1]>= -6.031 && w[a+2].abs()<5.0
+        }
+        assert count>5000
+        for i in (16*BODY_COUNT)..w.len() {assert w[i]==v[i]}
+        for i in 0..ACTOR_IDS {assert g[i]==f[i]}
+    }
+}

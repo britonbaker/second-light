@@ -1,0 +1,8 @@
+Package {
+  name: "second-light-assets"
+  src: "."
+  entry: "bake.main"
+  deps: [Dep { name: "lz4", source: .Blood }]
+  caps: [.Fs]
+  test_caps: []
+}

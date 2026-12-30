@@ -1,0 +1,209 @@
+namespace shade
+
+// Red stores the film. Green stores the wetness. Outside the print, both are zero.
+fn print_layer(g: Frame, st: V2) -> V2 {
+    if either(less2(st, splat2(0.001))) || either(greater2(st, splat2(0.999))) {
+        return splat2(0.0)
+    }
+    // The original chart spanned 2048 rows. Map rows 384..1407 onto
+    // a 1024-high RG image. Both border rows are guaranteed empty.
+    let uv: V2 = v2(st.x, clamp(st.y * 2.0 - 0.375, 0.0, 1.0))
+    return xy4(sample_lod(g.paint, uv, 0.0))
+}
+
+// Map prints to the same surfaces as the other two scenes. The feet advance with the clock.
+fn wet_film(g: Frame, v: Vary, sight: V3, n: V3, l: V3, fall: f32) -> V3 {
+    let p: V3 = v.pos
+    let h: V3 = normalize3(add3(sight, l))
+    let clock: f32 = g.u.options.y * 0.5 / 3.14159265
+    let q: V2 = v2(p.x, -p.z)
+    let ink: V2 = splat2(0.0)
+    let porcelain: V3 = v3(0.43, 0.48, 0.44)
+    if v.kind == 1u32 {
+        let i: i32 = i_from_f(round_f(v.uv.z))
+        let b: V3 = xyz4(box(g.u.box_center, i))
+        let s: V3 = xyz4(box(g.u.box_half, i))
+        q = v2(p.x - b.x, p.y - s.y)
+        if abs_f(n.x) > 0.65 {
+            q.x = b.z - p.z
+        }
+        if n.y > 0.65 {
+            q = v2(p.x - b.x, b.z - p.z)
+        }
+        if i == 0 && n.z > 0.64 {
+            // Only the high handprint leaves three live rivulets on this wall.
+            let st: V2 = add2(v2(0.502, 0.44), mul2f(q, 0.336))
+            ink = print_layer(g, st)
+            for j in 0i32..3i32 {
+                let k: f32 = f_from_i(j)
+                let dr: f32 = lane(v3(-0.072, 0.019, 0.117), j)
+                let width: f32 = lane(v3(0.006, 0.009, 0.0048), j)
+                let start: f32 = 0.095 + 0.045 * k
+                let progress: f32 = smooth(0.408 + 0.042 * k, 0.875 + 0.028 * k, clock)
+                let tip: f32 = start - progress * (start + 0.47 - 0.03 * k)
+                let r: f32 = q.x - dr - 0.007 * sin_f(q.y * 38.0 + k * 2.2) - 0.003 * noise2(v2(29.0 * q.y,
+                    k * 7.0))
+                let seed: f32 = 1.0 - smooth(0.43, 1.27, abs_f(r) / width)
+                let head: f32 = 1.0 - smooth(0.42, 1.12, length2(v2(r, 0.59 * (q.y - tip))) / (2.0 * width))
+                let trail: f32 = seed * step_at(q.y, start) * step_at(tip, q.y)
+                let strength: f32 = max_f(0.68 * trail, head)
+                ink = max2(ink, v2(strength, strength * 1.08))
+            }
+        } else if i == 2 && n.x > 0.64 {
+            ink = print_layer(g, add2(v2(0.54, 0.443), mul2f(v2(q.x + 0.13 * q.y, q.y), 0.424)))
+        } else if i == 3 && n.y > 0.64 {
+            let uv: V2 = transform2(mat2(0.93, 0.37, -0.37, 0.93), q)
+            ink = print_layer(g, add2(v2(0.50, 0.48), mul2f(uv, 0.398)))
+        } else if i == 1 && n.z > 0.64 {
+            ink = print_layer(g, add2(v2(0.762, 0.418), mul2f(q, 0.34)))
+        } else if i == 0 && n.x > 0.64 {
+            ink = print_layer(g, add2(v2(0.816, 0.37), mul2f(q, 0.265)))
+        }
+        if n.y > 0.65 {
+            porcelain = mul3f(porcelain, 0.71)
+        }
+    } else if v.kind == 0u32 {
+        // The feet travel east to west across the clear aisle, in metres.
+        let foot: f32 = round_f((1.375 - p.x) / 0.445)
+        if foot >= 0.0 && foot < 6.0 {
+            let side: f32 = select(1.0, -1.0, i_from_f(foot) % 2 == 1)
+            let delta: V2 = v2(1.375 - 0.445 * foot - p.x, p.z - (1.378 + 0.098 * side))
+            let origin: V2 = v2(336.0 + 244.0 * foot + 49.0 * side,
+                549.0 + 310.0 * sin_f(0.86 * foot) + 79.0 * side)
+            let spin: f32 = 0.11 * side
+            let stride: V2 = transform2(mat2(cos_f(spin), sin_f(spin), -sin_f(spin), cos_f(spin)), delta)
+            if abs_f(stride.x) < 0.188 && abs_f(stride.y) < 0.11 {
+                let atlas_uv: V2 = div2f(add2(origin, mul2f(stride, 704.0)), 2048.0)
+                let cropped: V2 = v2(atlas_uv.x, clamp(atlas_uv.y * 2.0, 0.0, 1.0))
+                let soles: V3 = xyz4(sample_lod(g.tracks, cropped, 0.0))
+                let foot_id: f32 = abs_f(soles.z - (20.0 + 38.0 * foot) / 255.0)
+                let arrival: f32 = (4.86 + 0.419 * foot) / 9.0 + 0.01 * stride.x
+                ink = mul2f(mul2f(xy3(soles), smooth(arrival, arrival + 0.011, clock)), step_at(foot_id, 0.08))
+            }
+        }
+        let scatter: V2 = print_layer(g, add2(v2(0.77, 0.437), mul2f(sub2(q, v2(-0.39, 0.12)), 0.182)))
+        ink = max2(ink, mul2f(scatter, step_at(p.z, 0.91)))
+        porcelain = v3(0.226, 0.258, 0.242)
+    } else {
+        let metal: V3 = add3(v3(0.035, 0.05, 0.052), filament(p, n, sight, 0.24))
+        let gloss: f32 = pow_f(sat(dot3(n, h)), 24.0) * 0.46
+        return mul3f(add3f(metal, gloss), fall)
+    }
+    let uv: V2 = add2(div2f(q, 0.245), v2(0.41, 0.62))
+    let edge: V2 = abs2(sub2f(fract2(uv), 0.5))
+    let grout: f32 = smooth(0.478, 0.496, max_f(edge.x, edge.y))
+    let veining: f32 = noise2(mulf2(3.5, q)) + 0.36 * noise2(mul2f(q, 42.0))
+    let chipped: f32 = 0.74 + 0.13 * veining + 0.12 * hash2(floor2(uv))
+    let tiled: V3 = mul3f(mul3f(porcelain, chipped), 1.0 - 0.72 * grout)
+    let stained: V3 = mix3(v3(0.334, 0.003, 0.004), v3(0.061, 0.0002, 0.0005), ink.x)
+    let tint: V3 = mix3(tiled, stained, smooth(0.016, 0.247, ink.x))
+    let glint: f32 = pow_f(sat(dot3(n, h)), 84.0) * (0.083 + ink.y * 0.53)
+    let peel: f32 = (1.0 - 0.18 * grout) * (1.0 - 0.17 * noise2(mul2f(q, 9.0)))
+    return mul3f(add3(mul3f(mul3f(tint, peel), 0.25 + 0.95 * sat(dot3(n, l))), mulf3(glint,
+        v3(1.0, 0.82, 0.66))), fall)
+}
+
+// Trace is a separate reveal on the very same geometry. The static
+// transfer predates the shot. Visibility is exclusively light and shadow.
+fn film_sample(g: Frame, q: V2) -> f32 {
+    let coord: V2 = add2f(mul2(q, v2(0.400390625, 0.80078125)), 0.5)
+    let texel: V4 = sample_lod(g.tracks, coord, 0.0)
+    return texel.w
+}
+
+// x = pigment, y = wet film, z = travelling specular highlight.
+fn rivulets(q: V2, t: f32) -> V3 {
+    let wet: V3 = splat3(0.0)
+    for j in 0i32..3i32 {
+        let k: f32 = f_from_i(j)
+        let x: f32 = lane(v3(-0.092, 0.034, 0.109), j)
+        let w: f32 = lane(v3(0.0052, 0.0081, 0.0034), j)
+        let top: f32 = lane(v3(-0.041, -0.043, 0.052), j)
+        let start: f32 = lane(v3(-0.15, -0.119, -0.043), j)
+        let tau: f32 = lane(v3(3.0, 3.41, 4.59), j)
+        let duration: f32 = lane(v3(4.51, 3.156, 3.23), j)
+        let travel: f32 = lane(v3(0.273, 0.381, 0.232), j)
+        let progress: f32 = sat((t - tau) / duration)
+        let y: f32 = start - travel * (0.34 * progress + 0.66 * progress * progress) - 0.0031 * sin_f(29.0 * progress + k) * sin_f(progress * 3.141593)
+        let dx: f32 = q.x - x - 0.0024 * sin_f(21.0 * q.y + k) - 0.0015 * noise2(v2(q.y * 51.0, x * 51.0))
+        let r: f32 = dx / (w * (0.94 + 0.108 * sin_f(73.0 * q.y + k)))
+        let stem: f32 = (1.0 - smooth(0.42, 1.24, abs_f(r))) * step_at(q.y, top) * step_at(y, q.y)
+        let bulb: V2 = div2f(v2(dx, 0.61 * (q.y - y)), w * 2.02)
+        let drop: f32 = 1.0 - smooth(0.72, 1.14, length2(bulb))
+        let spec: f32 = exp_f(-8.2 * sq(r + 0.42)) * stem * (0.23 + 0.19 * sin_f(80.0 * q.y + k))
+        let spark: f32 = exp_f(-10.0 * sq(length2(sub2(bulb, v2(-0.38, 0.31)))))
+        wet = max3(wet, v3(max_f(0.83 * stem, drop), max_f(stem, drop), spec + 1.06 * spark))
+    }
+    return wet
+}
+
+fn trace_film(g: Frame, v: Vary, sight: V3, n: V3, l: V3, fall: f32) -> V3 {
+    let p: V3 = v.pos
+    let h: V3 = normalize3(add3(sight, l))
+    let clock: V4 = box(g.u.box_half, 0)
+    let t: f32 = clock.w
+    let q: V2 = v2(p.x, -p.z)
+    let film: V3 = splat3(0.0)
+    let tile: V3 = v3(0.46, 0.505, 0.474)
+    if v.kind == 1u32 {
+        let id: i32 = i_from_f(round_f(v.uv.z))
+        let b: V3 = xyz4(box(g.u.box_center, select_i(id, 0, id >= 5)))
+        if id >= 5 {
+            b = select3(v3(-0.028, 0.102, 0.151), v3(0.966, 0.135, 0.92), id == 6)
+        }
+        q = v2(p.x - b.x, p.y - b.y)
+        if abs_f(n.x) > 0.65 {
+            q.x = b.z - p.z
+        }
+        if n.y > 0.65 {
+            q = v2(p.x - b.x, b.z - p.z)
+            tile = mul3f(tile, 0.81)
+        }
+        if id == 0 && n.z > 0.64 {
+            let dx: V2 = v2(0.00208, 0.0)
+            let dy: V2 = v2(0.0, 0.00208)
+            let center: f32 = film_sample(g, q)
+            let left: f32 = film_sample(g, sub2(q, dx))
+            let right: f32 = film_sample(g, add2(q, dx))
+            let up: f32 = film_sample(g, add2(q, dy))
+            let down: f32 = film_sample(g, sub2(q, dy))
+            let stain: f32 = 0.54 * center + 0.115 * (left + right + up + down)
+            let bump: V3 = normalize3(v3(1.2 * (left - right), 1.2 * (down - up), 1.0))
+            let shine: f32 = pow_f(sat(dot3(bump, h)), 105.0) * smooth(0.12, 0.58, stain)
+            film = v3(stain, smooth(0.2, 0.87, stain), shine)
+            if q.y < 0.08 {
+                film = max3(film, rivulets(q, t))
+            }
+        }
+    } else if v.kind == 0u32 {
+        tile = v3(0.19, 0.222, 0.216)
+        // Capillary spread along the foot of the block. The central
+        // rivulet reaches the floor at 6.566 on the surface clock.
+        if t > 6.566 {
+            let arrival: f32 = t - 6.566
+            let at: V2 = v2(p.x + 2.111, p.z - 0.016)
+            let grow: f32 = 0.041 * smooth(0.0, 0.22, arrival) + 0.038 * smooth(0.0, 1.47, arrival)
+            let dist: f32 = length2(mul2(at, v2(0.88, 1.27))) + 0.0081 * noise2(mul2f(q, 56.0))
+            let pool: f32 = 1.0 - smooth(grow - 0.0038, grow + 0.0038, dist)
+            let tip: f32 = exp_f(-530.0 * abs_f(dist - grow + 0.005)) * smooth(0.012, 0.072, at.y)
+            film = v3(pool, pool, tip)
+        }
+    } else {
+        let alloy: V3 = add3(v3(0.029, 0.046, 0.049), filament(p, n, sight, 0.24))
+        return mul3f(add3f(alloy, 0.46 * pow_f(sat(dot3(n, h)), 24.0)), fall)
+    }
+    let uv: V2 = add2(div2f(q, 0.272), v2(0.5, 0.5))
+    let edge: V2 = abs2(sub2f(fract2(uv), 0.5))
+    let line: f32 = max_f(edge.x, edge.y)
+    let seam: f32 = smooth(0.479, 0.496, line)
+    let bevel: f32 = exp_f(-114.0 * abs_f(line - 0.468))
+    let vein: f32 = 0.69 * noise2(mul2f(q, 5.31)) + 0.31 * noise2(mul2f(q, 43.21))
+    let grain: f32 = hash2(floor2(mul2f(q, 651.0)))
+    let glaze: f32 = 0.706 + 0.21 * vein + 0.11 * hash2(floor2(uv)) + 0.082 * grain
+    let clean: V3 = mul3f(tile, glaze * (1.0 - 0.48 * seam + 0.073 * bevel))
+    let ruby: V3 = mix3(v3(0.321, 0.0024, 0.0032), v3(0.041, 0.00018, 0.00039), smooth(0.053, 0.91, film.x))
+    let tint: V3 = mix3(clean, mul3f(ruby, 1.0 - 0.26 * seam), smooth(0.008, 0.219, film.x))
+    let glint: f32 = 0.276 * film.z + 0.062 * pow_f(sat(dot3(h, n)), 96.0) * (1.0 - film.y)
+    let wet: V3 = add3(mul3f(tint, 0.243 + 0.95 * sat(dot3(n, l))), mul3f(v3(0.97, 0.86, 0.76), glint))
+    return mul3f(wet, fall)
+}

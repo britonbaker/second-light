@@ -1,0 +1,95 @@
+namespace bake
+
+const EDGE:u32=0x86939e
+const DARK:u32=0x344155
+const BRASS:u32=0xba8855
+@overflow(wrap)
+fn random(mut seed:u32)->f64 {
+    seed=seed*1664525u32+1013904223u32
+    seed.to_f64()/4294967296.0
+}
+// The HOTEL enamel sign has separate emissive tubes in the silhouette pass.
+fn hotel(mut m:Mesh,x:f64,z:f64,w:f64,d:f64) {
+    let xx=x-w/2.0+0.118;let zz=z+d/2.0+0.084
+    box(mut m,[xx,0.607,zz-0.026],[0.147,0.746,0.073],solid(0x0c111c))
+    for k in 0..2u64 {box(mut m,[xx+positive(k==1)*0.067,0.607,zz+0.012],[0.005,0.709,0.008],glow(0xff4938,2.0))}
+    let lines:[[f64;4];15]=[
+        [-1.0,-1.0,-1.0,1.0],[1.0,-1.0,1.0,1.0],[-1.0,0.0,1.0,0.0],
+        [-1.0,-1.0,-1.0,1.0],[1.0,-1.0,1.0,1.0],[-1.0,-1.0,1.0,-1.0],[-1.0,1.0,1.0,1.0],
+        [-1.0,1.0,1.0,1.0],[0.0,1.0,0.0,-1.0],
+        [-1.0,-1.0,-1.0,1.0],[-1.0,-1.0,1.0,-1.0],[-1.0,1.0,1.0,1.0],[-1.0,0.0,0.7,0.0],
+        [-1.0,-1.0,-1.0,1.0],[-1.0,-1.0,1.0,-1.0]]
+    let starts:[u64;6]=[0,3,7,9,13,15]
+    for j in 0..5u64 {
+        let y=0.894-0.143*j.to_f64()
+        for l in starts[j]..starts[j+1] {
+            let v=lines[l]
+            bar(mut m,[xx+v[0]*0.038,y+v[1]*0.05,zz+0.018],[xx+v[2]*0.038,y+v[3]*0.05,zz+0.018],0.009,glow(0xffac52,3.35))
+        }
+    }
+    box(mut m,[x+0.041,0.158,z+d/2.0+0.069],[0.53,0.038,0.145],solid(0x7b2924))
+    box(mut m,[x+0.041,0.166,z+d/2.0+0.141],[0.53,0.006,0.007],glow(0xffb267,3.3))
+    for k in 0..2u64 {
+        let dx:f64=if k==0 {-0.19} else {0.26}
+        box(mut m,[x+dx,0.075,z+d/2.0+0.12],[0.014,0.15,0.014],solid(BRASS))
+    }
+}
+
+fn wheel(mut m:Mesh) {
+    let fixed=lamp(EDGE,0.0,7.0)
+    for k in 0..2u64 {
+        let side=positive(k==1)
+        bar(mut m,[0.0,0.0,0.071*side],[-0.25,-0.49,0.14*side],0.03,fixed)
+        bar(mut m,[0.0,0.0,0.071*side],[0.25,-0.49,0.14*side],0.03,fixed)
+        ring(mut m,[0.0,0.0,0.043*side],0.345,0.008,8,96,false,lamp(0xfeb470,2.3,2.0))
+        ring(mut m,[0.0,0.0,0.08*side],0.433,0.007,8,96,false,lamp(0xff8a46,2.4,2.0))
+    }
+    for i in 0..16u64 {
+        let a=i.to_f64()*PI/8.0;let x=a.sin();let y=a.cos()
+        for k in 0..2u64 {
+            let side=positive(k==1)
+            bar(mut m,[0.0,0.0,0.065*side],[x*0.35,y*0.35,0.04*side],0.009,lamp(EDGE,0.0,2.0))
+        }
+        bead(mut m,[x*0.39,y*0.39,0.086],0.017,lamp(if i%2==1 {0xffc555} else {0xfff0cb},3.8,2.0))
+        if i%2==0 {
+            let id=10.0+i.to_f64()/2.0
+            box(mut m,[0.0,-0.028,0.0],[0.081,0.060,0.062],lamp(0x691d0c,0.0,id))
+            box(mut m,[0.0,-0.009,0.0],[0.084,0.035,0.066],lamp(0xffc979,2.1,id))
+            box(mut m,[0.0,0.013,0.0],[0.092,0.012,0.074],lamp(0xd65d25,0.0,id))
+            for k in 0..2u64 {box(mut m,[0.031*positive(k==1),-0.011,0.034],[0.004,0.035,0.005],lamp(0x392521,0.0,id))}
+        }
+    }
+    bead(mut m,[0.0,0.0,0.071],0.057,lamp(0xffb55a,1.7,2.0))
+    box(mut m,[0.0,-0.478,0.0],[0.67,0.025,0.39],lamp(0x455262,0.0,7.0))
+    for k in 0..2u64 {box(mut m,[0.0,-0.459,0.191*positive(k==1)],[0.64,0.012,0.007],lamp(0xff9037,2.0,7.0))}
+}
+
+fn streets(mut m:Mesh) {
+    trafficFleet(mut m)
+    streetElms(mut m)
+    wayside(mut m)
+    let iron=metal(0x263039)
+    for j in 0..4u64 {
+        let z=streetPostZ(j)
+        let s=positive(j%2==0)
+        for k in 0..8u64 {
+            let x=streetPostX(k)
+            let cold=(k+2*j)%6==0
+            let light=glow(if cold {0xc5e7ff} else {0xffbe75},4.16)
+            let head=z+s*0.060
+            drum(mut m,[x,0.037,z],0.0067,0.011,0.069,7,0,iron)
+            drum(mut m,[x,0.147,z],0.0031,0.0049,0.21,6,0,iron)
+            bar(mut m,[x,0.245,z],[x,0.249,head],0.0065,iron)
+            bar(mut m,[x,0.208,z],[x,0.247,z+0.041*s],0.0033,iron)
+            box(mut m,[x,0.246,head],[0.022,0.011,0.041],iron)
+            box(mut m,[x,0.237,head],[0.015,0.008,0.035],light)
+        }
+    }
+}
+fn city(mut m:Mesh) {
+    for i in 0..5u64 {rooftop(mut m,i);facade(mut m,i);if i==0 {hotel(mut m,-2.145,-0.486,1.0,1.0)}}
+    storefronts(mut m)
+    neighbouringShops(mut m)
+    wheel(mut m)
+    streets(mut m)
+}

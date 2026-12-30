@@ -1,0 +1,103 @@
+namespace projection
+
+// Render commands are unsigned words. One header word stores an opcode
+// and a small index. Indexed draws append count and base. The web driver
+// only executes this stream and binds WebGPU objects by number.
+// 1 begin, 2 static bundle, 3 pipeline, 4 indexed, 5 instances, 6 end, 7 feathered surface.
+@inline priv fn op(mut b:[u32],mut i:u64,kind:u32,arg:u32) {
+    b[i]=(kind<<24)|arg
+    i+=1
+}
+@inline priv fn indexed(mut b:[u32],mut i:u64,n:u32,base:u32) {
+    b[i]=4u32<<24;b[i+1]=n;b[i+2]=base
+    i+=3
+}
+@inline priv fn single(mut b:[u32],mut i:u64,target:u32,bundle:u32) {
+    op(mut b,mut i,1,target)
+    op(mut b,mut i,2,bundle)
+    op(mut b,mut i,6,0)
+}
+@export("projection_recipe")
+pub fn recipeApi(mut b:[u32],info:[u32],mut cache:[u32])->u32 {
+    recipe(mut b,info,mut cache)
+}
+priv fn recipe(mut b:[u32],info:[u32],mut cache:[u32])->u32 {
+    if b.len()<128 || info.len()<16 || cache.len()<144 {return 0}
+    // Bundles for all stable geometry. Build them once per size. Pipeline
+    // indices match the shader stages in the generated Blood shader pair.
+    let i=16u64
+    b[0]=i.to_u32()
+    op(mut b,mut i,3,0);indexed(mut b,mut i,info[1],0)
+    b[1]=i.to_u32()
+    op(mut b,mut i,3,1);indexed(mut b,mut i,info[0],0)
+    b[2]=i.to_u32()
+    op(mut b,mut i,3,1);indexed(mut b,mut i,info[0],0)
+    op(mut b,mut i,3,2);op(mut b,mut i,5,3300)
+    for level in 0..6u64 {
+        b[3+level]=i.to_u32()
+        op(mut b,mut i,3,4+level.to_u32());op(mut b,mut i,5,1)
+    }
+    b[9]=i.to_u32()
+    // A second recorded indexed draw uses firstInstance 1. The GPU
+    // selects the projector matrix, independently of the bezel.
+    op(mut b,mut i,3,0);op(mut b,mut i,4,1)
+    b[i]=info[1];b[i+1]=0;i+=2
+    b[10]=i.to_u32()
+    b[14]=10
+    // Shadow map, multisampled material, five bloom levels, final color.
+    b[11]=5;b[12]=2;b[13]=4
+    cache[48]=0
+    cache[80]=info[2]
+    cache[81]=5*40*40*6
+    cache[84]=info[2]+info[8];cache[85]=info[15];cache[86]=info[0]
+    1
+}
+priv fn renderPlan(mut b:[u32],g:[f32],count:u32) {
+    let i=96u64
+    // Shadow passes cost nothing when the light and occluders are still.
+    // The lens does not emit while it is lying on the bench.
+    if b[49]!=0 {
+        b[49]=0
+        if g[51]>=0.0 || g[51]< -1.5 || g[91]>0.35 {single(mut b,mut i,0,0);b[49]+=1}
+        if g[395]>0.0 {single(mut b,mut i,8,9);b[49]+=1}
+    }
+    let lit=g[55]>0.0
+    if lit && g[60]==2.0 {
+        let city=b[80]
+        let snow=g[63]==1.0
+        let solid=if snow {city+b[81]} else {city}
+        op(mut b,mut i,1,1)
+        op(mut b,mut i,3,1)
+        indexed(mut b,mut i,solid,0)
+        if snow {
+            for j in 0..b[50].to_u64() {
+                let base=city+b[51+2*j]
+                let size=b[52+2*j]
+                indexed(mut b,mut i,size,base)
+            }
+        }
+        op(mut b,mut i,3,if count>0 {3} else {2})
+        op(mut b,mut i,5,if count>0 {count} else {3300})
+        op(mut b,mut i,6,0)
+    } else {
+        if b[87]!=0 {
+            // This draw is deliberately absent from the shadow pass. The
+            // character must never betray itself on the unlit geometry.
+            op(mut b,mut i,1,1)
+            op(mut b,mut i,3,1)
+            indexed(mut b,mut i,b[86],0)
+            op(mut b,mut i,3,2);op(mut b,mut i,5,3300)
+            // Finish the room first. Only the nearest layer of Wide may
+            // blend over it. This hides the inside of the mouth at grazing
+            // angles. The scratch depth is discarded at the end of the pass.
+            op(mut b,mut i,7,1);indexed(mut b,mut i,b[85],b[84])
+            op(mut b,mut i,7,0);indexed(mut b,mut i,b[85],b[84])
+            op(mut b,mut i,6,0)
+        } else {
+            single(mut b,mut i,1,if lit {2} else {1})
+        }
+    }
+    for level in 0..6u32 {single(mut b,mut i,2+level,3+level)}
+    b[82]=i.to_u32()
+    b[83]=count*8
+}

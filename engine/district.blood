@@ -1,0 +1,48 @@
+namespace projection
+
+// A second camera for inspecting the same city geometry at a larger scale.
+// Its location and the lamp are independent of one another. The main cut
+// keeps its measured take, the lifting flashlight and the three detents.
+fn district(mut g:[f32],seconds:f32,side:f32) {
+    let t=std.num.clamp(seconds,0.0,8.0)
+    tabletop(mut g,12.365,side,0.0)
+    let u=t/8.0
+    let j=0.37*u+0.63*ramp(0.0,1.0,u)
+    let turn=0.607-0.39*j
+    let el=0.564-0.320*j
+    let back=[turn.sin()*el.cos(),el.sin(),turn.cos()*el.cos()]
+    let focus=[-1.34-0.404*j,0.51-0.041*j,-0.285+0.33*j]
+    let reach=4.41-1.39*j
+    let eye=focus
+    for k in 0..3u64 {eye[k]=focus[k]+reach*back[k];g[48+k]=eye[k]}
+    basis(mut g,0,eye,back,3.016)
+    g[51]= -2.0
+    let lamp=[-0.39f32,6.102,2.62]
+    let axis=sightLine(lamp,[-1.405,0.432,-0.1])
+    basis(mut g,16,lamp,[-axis[0],-axis[1],-axis[2]],1.83)
+    for k in 0..3u64 {g[52+k]=lamp[k];g[56+k]=axis[k]}
+    g[59]=0.936
+    g[61]=t*motion.TAU/9.0
+    g[95]=3.016/4.331475874;g[99]=g[95]
+    model(mut g,1,[3.0,6.8,7.7],[0.0,0.0,1.0],0.0,4.3)
+    stageTraffic(mut g,SNOW_AT+t)
+}
+
+// One centred 21-point lattice per 24 Hz city exposure. The middle sample
+// is unshifted. Invert the same subpixel displacement for the world ray
+// used by the snow pass, otherwise the flakes slip relative to the walls.
+fn cityExposure(mut g:[f32],t:f32) {
+    cityDither(mut g,t,1024.0,1024.0)
+}
+fn cityDither(mut g:[f32],t:f32,width:f32,height:f32) {
+    let phase=t*24.0
+    let k=((phase-phase.floor()-0.5)*42.0+0.5).floor()
+    let u=k*(4.0/21.0);let v=k*(11.0/21.0)
+    let dx=(u-(u+0.5).floor())*(2.0/width)
+    let dy=(v-(v+0.5).floor())*(2.0/height)
+    for j in 0..4u64 {
+        g[j*4]+=dx*g[j*4+3]
+        g[j*4+1]+=dy*g[j*4+3]
+        g[44+j]-=dx*g[32+j]+dy*g[36+j]
+    }
+}
