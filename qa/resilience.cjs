@@ -32,7 +32,8 @@ run(async browser=>{
      // size follows the governor through the two sweeps and into the snow.
      const initialProfile=await page.evaluate(()=>[picture.width,picture.height,qaState().quality[4],qaState().quality[1]]);
      assert.deepEqual(initialProfile,[720,405,1,1]);
-     await page.waitForFunction(()=>qaState().world===2&&qaState().flakes>0);
+     // The snow cue itself is at 10.50 s. Allow time for its first visible frame.
+     await page.waitForFunction(()=>qaState().world===2&&qaState().flakes>0,null,{timeout:16000});
      detail=await page.evaluate(()=>[picture.width,picture.height,qaState().quality[4],qaState().flakes,qaState().quality[0],qaState().quality[1]]);
      assert.equal(detail[5],1);assert([0,1].includes(detail[4]));
      assert.deepEqual(detail.slice(0,3),detail[4]===1?[720,405,1]:[576,324,1]);
