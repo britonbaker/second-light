@@ -1,14 +1,14 @@
 # Second Light
 
-**[Play live](https://second-light.britonbaker.chatgpt.site/)** · [Download a build](https://github.com/britonbaker/second-light/releases/latest) · [MIT license](LICENSE)
+**[Play live](https://britonbaker.github.io/second-light/)** · [Download a build](https://github.com/britonbaker/second-light/releases/latest) · [MIT license](LICENSE)
 
 A flashlight reveals four versions of the same tabletop. A slide drifts across the cubes. Pick up the flashlight and its beam adds a second pattern, brighter where the two cross. Click to pin the squares to the surfaces, then click through a snowy city and a tiled room.
 
-[![Second Light. A black flashlight rests on a tabletop in front of projected calibration squares.](assets/poster.jpg)](https://second-light.britonbaker.chatgpt.site/)
+[![Second Light. A black flashlight rests on a tabletop in front of projected calibration squares.](assets/poster.jpg)](https://britonbaker.github.io/second-light/)
 
 **Let it play** for the 20-second camera move. **Move the mouse or drag** to aim. **Click, tap or press Enter** to switch all the lights together. Turn on sound and aim at the left cube in the tiled room. Listen for footsteps behind the cubes.
 
-The game runs locally in your browser with WebGPU. If the device cannot start WebGPU, it offers the film in portrait or landscape. The first projection study was inspired by [Cartesian Caramel’s moving textures](https://x.com/Cartesian_C/status/2137598781642121301).
+The game runs locally in your browser with WebGPU. You can also play on [ChatGPT Sites](https://second-light.britonbaker.chatgpt.site/). If the device cannot start WebGPU, it offers the film in portrait or landscape. The first projection study was inspired by [Cartesian Caramel’s moving textures](https://x.com/Cartesian_C/status/2137598781642121301).
 
 ## Controls
 
@@ -54,6 +54,10 @@ The [build driver](maker/main.blood) can also run directly with Blood and Clang 
 ```
 
 The program writes into `out`, `site` and `review`. Use a separate output tree for each checkout. If the driver reports a stale unit in a staging directory, inspect the path before rebuilding.
+
+## Publish a web build
+
+Serve the contents of `site/` at the root of a site or in a subfolder. The game resolves each asset relative to the document. The `gh-pages` branch of this repository serves those six files with an empty `.nojekyll` marker. To change the social preview image URL for a fork, edit [the page packer](packer/page.blood) before building.
 
 ## Windows player build
 
