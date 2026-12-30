@@ -7,11 +7,6 @@ priv fn encodeFile(path:str)->str needs {std.sys.Fs} fails {std.sys.IoError} {
     let bytes=std.sys.Fs.read(path)?
     std.enc.base64_str(bytes,.Standard)
 }
-// The browser consumes one generated expression. No handles, callbacks,
-// data conversion or application logic is emitted as script.
-priv fn activate()->str {
-    "self.WebAssembly?.instantiateStreaming?.(fetch(self.w||name),self)"
-}
 priv fn page(single:bool)->u8 needs {std.sys.Fs,std.sys.Stdio} fails {std.sys.IoError,std.Malformed} {
     let bridge=bridgeCode()
     std.sys.Fs.write_atomic("out/refs.wasm",bridge)?

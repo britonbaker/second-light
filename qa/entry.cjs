@@ -9,13 +9,19 @@ run(async browser=>{
  const report={version:browser.version(),bootBytes:Buffer.byteLength(host),host,tests:[]};
  const imports=WebAssembly.Module.imports(new WebAssembly.Module(code));
  report.bindings=[...new Set(imports.map(i=>i.module))];
- for(const mode of ['application/wasm','module','javascript-disabled','wasm-missing','standard']){
+ const unavailable=['javascript-disabled','wasm-missing','streaming-missing'];
+ for(const mode of ['application/wasm','module',...unavailable,'standard']){
   const page=await browser.newPage({viewport:{width:854,height:480},javaScriptEnabled:mode!=='javascript-disabled'});
   const messages=[],requests=[],errors=[];
   page.on('console',m=>{if(m.type()==='error')messages.push(m.text().slice(0,260))});
   page.on('request',r=>{if(r.url().startsWith('http'))requests.push(new URL(r.url()).pathname)});
   page.on('pageerror',e=>errors.push(e.message.slice(0,180)));
   if(mode==='wasm-missing')await page.addInitScript(()=>Object.defineProperty(globalThis,'WebAssembly',{value:undefined}));
+  if(mode==='streaming-missing')await page.addInitScript(()=>Object.defineProperty(WebAssembly,'instantiateStreaming',{value:undefined}));
+  if(unavailable.includes(mode)&&mode!=='javascript-disabled')await page.addInitScript(()=>{
+    // Loading the data URL would be invisible to the HTTP request log.
+    globalThis.fetch=()=>{throw Error('unexpected bridge fetch')};
+  });
   const bare=mode==='application/wasm'||mode==='module';
   const content=bare?html.replace('<script id="binary"','<script type="'+mode+'" src="./refs.wasm" id="binary"').replace(host,''):html;
   await page.route(base+'entry',r=>r.fulfill({contentType:'text/html; charset=utf-8',body:content}));
@@ -27,10 +33,11 @@ run(async browser=>{
   const fallback=await page.locator('#recording').isVisible();
   const poster=await page.locator('#still').evaluate(img=>[img.naturalWidth,img.naturalHeight]);
   if(mode==='standard'){assert.equal(fallback,false);assert.equal(state,'live');assert.deepEqual(errors,[])}
-  if(['wasm-missing','javascript-disabled'].includes(mode)){assert(fallback);assert.deepEqual(errors,[])}
   assert.deepEqual(poster,[1280,720]);
   const sample={mode,state,requests,messages,errors,fallback,poster};
-  if(['wasm-missing','javascript-disabled'].includes(mode)){
+  if(unavailable.includes(mode)){
+    assert(fallback);assert.deepEqual(errors,[]);
+    assert(!requests.some(p=>p.endsWith('.wasm')||p.endsWith('.bin')));
     assert.equal(await page.locator('#vertical').isVisible(),false);
     await page.setViewportSize({width:390,height:844});
     await page.waitForSelector('#vertical',{state:'visible'});

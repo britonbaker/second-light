@@ -45,8 +45,8 @@ priv fn natives(mut m:Module)->Browser {
     let f32Array=m.constant("globalThis","Float32Array")
     let u32Array=m.constant("globalThis","Uint32Array")
     let decoderType=m.constant("globalThis","TextDecoder")
-    let ctor=m.constant("WebAssembly","Module")
-    let instanceType=m.constant("WebAssembly","Instance")
+    let ctor=m.constant(WASM_API,"Module")
+    let instanceType=m.constant(WASM_API,"Instance")
     Browser {wrap,box,ctor,get,read,set,write,apply,construct,exact,object,boolean,boxBool,boxFloat,number,integer,queue,
         valueAt,signalArgs,deliver,empty:m.slot(R),lists,chars,realm,none,u8Array,f32Array,u32Array,decoderType,instanceType,
         current:m.slot(R),memory:m.slot(R),signal:m.slot(R),pointer:m.slot(R),env:m.slot(R),callback:m.slot(R),busy:m.slot(I),decoder:m.slot(R),

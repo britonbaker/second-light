@@ -1,0 +1,48 @@
+namespace webship
+
+// Share the page's anchor id and the bridge's WebAssembly import name.
+priv const BRIDGE_ID:str="w"
+priv const WASM_API:str="WebAssembly"
+
+// Generate just the host operations needed before the first Wasm
+// instruction runs. A fallback is an argument, never a call target.
+priv struct JsRef {text:str}
+priv fn field(base:JsRef,key:str,optional:bool)->JsRef {
+    let op=if optional {"?."} else {"."}
+    JsRef{text:"${base.text}$op$key"}
+}
+priv fn fallback(primary:JsRef,other:JsRef)->str {
+    "${primary.text}||${other.text}"
+}
+priv fn invoke(target:JsRef,args:[str],optional:bool)->str {
+    let guard=if optional {"?."} else {""}
+    let out:Vec<u8>=Vec.new()
+    appendText(mut out,"${target.text}$guard(")
+    for i in 0..args.len() {
+        if i>0 {appendText(mut out,",")}
+        appendText(mut out,args[i])
+    }
+    appendText(mut out,")")
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn activate()->str {
+    let realm=JsRef{text:"self"}
+    let wasm=field(realm,WASM_API,false)
+    let start=field(wasm,"instantiateStreaming",true)
+    // The page exposes the link as a named property. Audio workers
+    // receive the same URL in their name. Guard the call so neither
+    // context fetches anything if streaming instantiation is absent.
+    let source=fallback(field(realm,BRIDGE_ID,false),JsRef{text:"name"})
+    let response=invoke(JsRef{text:"fetch"},[source],false)
+    invoke(start,[response,realm.text],true)
+}
+
+test "Generate guarded calls with the URL fallback inside the fetch" {
+    let obj=JsRef{text:"host"}
+    let target=field(obj,"load",true)
+    let url=fallback(field(obj,"link",false),JsRef{text:"other"})
+    let request=invoke(JsRef{text:"get"},[url],false)
+    assert invoke(target,[request,obj.text],true)=="host?.load?.(get(host.link||other),host)"
+    assert activate().len()==66
+}

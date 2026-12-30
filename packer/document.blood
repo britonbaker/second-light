@@ -46,7 +46,7 @@ priv fn runtimeTags(mut doc:Vec<u8>,input:PlayerCode) {
     dataTag(mut doc,"lighting",input.finish)
     // An anchor's URL stringifier works as a Fetch input. The worker
     // receives this very same URL through its name. Keep the data inert.
-    appendText(mut doc,"<a id=\"w\" hidden inert tabindex=\"-1\" href=\"data:application/wasm;base64,${input.bridge}\"></a>\n")
+    appendText(mut doc,"<a id=\"$BRIDGE_ID\" hidden inert tabindex=\"-1\" href=\"data:application/wasm;base64,${input.bridge}\"></a>\n")
     appendText(mut doc,"<script id=\"binary\" data-module=\"~MODULE~\" data-scene=\"~SCENE~\" data-launch=\"${input.starter}\">${input.host}</script>\n")
 }
 priv fn document(input:PlayerCode)->str needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed} {
