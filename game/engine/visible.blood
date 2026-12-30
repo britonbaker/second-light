@@ -66,11 +66,13 @@ fn snowRanges(mut slots:[u32],data:[f32]) {
 
 fn shadowChanged(mut key:[u32],data:[f32])->bool {
     if data[55]<=0.0 {return false}
-    // The tumbling block moves in the vertex shader, even with a still lamp.
-    // Once manual play has settled, the eye and the room can stay
-    // still for minutes. Only the tumbling block and cord use this clock.
+    // Camera time still moves the cord during pickup. The grid cube
+    // keeps turning after the eye and both beams have come to rest.
     let pose=if data[51]<0.0 {data[83].to_bits()} else {0u32}
     if key[89]!=pose {key[89]=pose;key[48]=0}
+    let grid=data[51]== -1.0 && (data[60]==1.0 || data[60]==7.0)
+    let angle=if grid {data[87].to_bits()} else {0u32}
+    if key[94]!=angle {key[94]=angle;key[48]=0}
     if key[48]==2 {return true}
     let ring=if data[60]==2.0 {2u32} else {1u32}
     if key[88]!=ring {key[88]=ring;key[48]=0}

@@ -7,6 +7,7 @@ test "The CPU shader references satisfy the material and transfer checks" {
 test "Grid coordinates on the tumbling cube stay on the material under rotation" {
     let g=fixture()
     g.u.eye.w= -1.0
+    g.u.options.x=7.0
     let center=xyz4(g.u.box_center.items[3])
     let local=v3(0.21,0.107,0.5)
     let n=v3(0.0,0.0,1.0)
@@ -14,8 +15,9 @@ test "Grid coordinates on the tumbling cube stay on the material under rotation"
     assert distance3(local,tumble(g,uv,false))<0.00001
     let a=registered_face(g,add3(center,tumble(g,local,false)),tumble(g,n,false),3)
     for k in 0..240u32 {
-        g.u.box_center.items[4].w=k.to_f32()/24.0
+        g.u.box_half.items[0].w=k.to_f32()*0.05
         let q=add3(center,tumble(g,local,false))
+        if k==20 {assert distance3(q,add3(center,local))>0.1}
         let current=registered_face(g,q,tumble(g,n,false),3)
         assert distance2(current,a)<0.00001
     }

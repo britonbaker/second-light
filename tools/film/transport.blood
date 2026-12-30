@@ -89,8 +89,10 @@ priv fn takePage(key:str,id:u32,first:u64,end:u64)->str needs {std.sys.Fs} fails
     let kernel=std.text.from_utf8_lossy(std.sys.Fs.read("out/capture.wgsl")?)
     let wasm=std.enc.base64_str(std.sys.Fs.read("out/capture.wasm")?,.Standard)
     let src="<script id=\"exposure\" type=\"text/plain\">$kernel</script><script id=\"binary\" data-profile=\"$id\" data-first=\"$first\" data-end=\"$end\" data-send=\"/$key/\""
+    // Replace the whole attribute so a hosted cache key can never be
+    // appended to the inline capture module.
     web.replace("<script id=\"binary\"",src)
-        .replace("./light.wasm","data:application/wasm;base64,$wasm")
+        .replace("data-module=\"", "data-module=\"data:application/wasm;base64,$wasm\" data-hosted-module=\"")
         .replace("./scene.bin","data:application/octet-stream;base64,$scene")
         .replace("./film.mp4","data:,").replace("./portrait.mp4","data:,")
 }

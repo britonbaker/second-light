@@ -1,14 +1,11 @@
 namespace shade
 
-// The plane extends past the portrait and ultrawide viewing frusta.
+// Both depth passes, the visible solid and the inverse UV transform
+// share one angle. The snow and tile layers meet the square building.
 fn tumble(g: Frame, d: V3, inverse: bool) -> V3 {
-    let t: f32 = box(g.u.box_center, 4).w
-    let angle: f32 = (1.0 + floor_f(24.0 * t)) * 0.05
-    if t >= 6.6666667 {
-        // Brake with continuous angular velocity. The last pose is square
-        // with the street, so the snowcap lands on the same solid.
-        let age: f32 = sat((t - 6.6666667) / 2.332963)
-        angle = 8.025 + 1.399778 * age * (2.0 - age)
+    let angle: f32 = 9.424778
+    if g.u.options.x == 1.0 || g.u.options.x == 7.0 {
+        angle = box(g.u.box_half, 0).w
     }
     let c: f32 = cos_f(angle)
     let s: f32 = sin_f(angle)

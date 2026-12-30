@@ -86,6 +86,21 @@ priv fn slidePosition(t:f32,p:Player)->[f32;3] {
     pos
 }
 
+// Keep the original 24 fps plate and its ease-out for the film. In play
+// the eye can stop or skip ahead to the lift. Start at the exact frame
+// that was handed over and follow the running world clock instead.
+// Five turns per 27 s keep the motion seamless when that clock wraps.
+priv fn gridAngle(t:f32,p:Player)->f32 {
+    let start=if p.held {p.grip[0]} else {t}
+    let angle=(1.0+(24.0*start).floor())*0.05
+    if start>=6.6666667 {
+        let age=std.num.clamp((start-6.6666667)/2.332963,0.0,1.0)
+        angle=8.025+1.399778*age*(2.0-age)
+    }
+    if p.held {angle+=(p.worldTime-start)*(5.0*motion.TAU/27.0)}
+    angle
+}
+
 priv fn tabletop(mut g:[f32],t:f32,side:f32,actorOffset:f32) {
     let pose:[f32;24]=[0.0;24]
     g[103]=1.0
@@ -229,7 +244,9 @@ priv fn tableCamera(mut g:[f32],mut pose:[f32],t:f32,side:f32,actorOffset:f32,p:
     g[51]= -1.0
     g[59]=0.967379533
     g[83]=t;g[87]=std.num.max(0.0,t-NOTICE_AT+STARTLE);g[91]=lift
-    if p.held {g[87]=if p.noticed {STARTLE+std.num.min(SETTLED,p.react)} else {0.0}}
+    // The grids use the tiled room's wet clock slot for the cube angle.
+    if g[60]==1.0 || g[60]==7.0 {g[87]=gridAngle(t,p)}
+    else if p.held {g[87]=if p.noticed {STARTLE+std.num.min(SETTLED,p.react)} else {0.0}}
     g[95]=sx*TABLE_LENS/4.331475874;g[99]=sy*TABLE_LENS/4.331475874
     g[103]=aspect
     stageTraffic(mut g,traffic)

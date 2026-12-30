@@ -77,6 +77,37 @@ test "Each manual world stays in its own room loop and leaves the switch tail in
     let table:[u32;24]=[0;24]
     assert tracks(mut table)==1 && table[4]==960000 && table[5]==624000
 }
+test "Both grids keep turning with a still camera, including across the world loop" {
+    let s:[f32;32]=[0.0;32]
+    let pose:[f32;24]=[0.0;24]
+    let g:[f32;416]=[0.0;416]
+    let cache:[u32;176]=[0;176]
+    for t in [0.69f32,7.41,9.46] {
+        let _=step(mut s,mut pose,mut g,1,6.0,0.0,0.0,720.0)
+        let _=step(mut s,mut pose,mut g,6,t,0.0,0.0,720.0)
+        let first=g[87]
+        let _=step(mut s,mut pose,mut g,10,0.0,0.0,0.0,720.0)
+        assert g[87]==first
+        for _ in 0..300u32 {let _=step(mut s,mut pose,mut g,0,0.0,0.0,1.0/60.0,720.0)}
+        let angle=g[87]
+        let eye=g[83]
+        assert shadowChanged(mut cache,g)
+        assert !shadowChanged(mut cache,g)
+        let _=step(mut s,mut pose,mut g,0,0.0,0.0,1.0/60.0,720.0)
+        assert g[83]==eye && g[87]-angle>0.019 && g[87]-angle<0.020
+        assert shadowChanged(mut cache,g)
+        let _=step(mut s,mut pose,mut g,7,32.0,0.0,0.0,720.0)
+        let paused=g[87]
+        let _=step(mut s,mut pose,mut g,0,0.0,0.0,0.04,720.0)
+        assert g[87]==paused && !shadowChanged(mut cache,g)
+        let _=step(mut s,mut pose,mut g,7,32.0,0.0,0.0,720.0)
+        s[22]=26.99
+        let _=step(mut s,mut pose,mut g,0,0.0,0.0,0.0,720.0)
+        let before=g[87]
+        let _=step(mut s,mut pose,mut g,0,0.0,0.0,0.02,720.0)
+        assert (g[87]-before+5.0*motion.TAU-0.02327).abs()<0.00002
+    }
+}
 test "Still film shots reuse their shadow map until the light or the stage changes" {
     let cache:[u32;176]=[0;176]
     let g:[f32;416]=[0.0;416]

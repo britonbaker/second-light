@@ -26,7 +26,10 @@ priv fn page(single:bool)->u8 needs {std.sys.Fs,std.sys.Stdio} fails {std.sys.Io
     std.sys.Fs.write_atomic("site/light.wasm",module)?
     std.sys.Fs.write_atomic("site/film.mp4",film)?
     std.sys.Fs.write_atomic("site/portrait.mp4",tall)?
-    let release=body.replace("~MODULE~","./light.wasm").replace("~SCENE~","./scene.bin").replace("~FILM~","./film.mp4").replace("~TALL~","./portrait.mp4")
+    // Shader uniforms live in the page. A changed engine must not be
+    // served from the previous page's Wasm cache entry.
+    let version=std.enc.hex_32(std.crypto.sha256(module))
+    let release=body.replace("~MODULE~","./light.wasm?v=$version").replace("~SCENE~","./scene.bin").replace("~FILM~","./film.mp4").replace("~TALL~","./portrait.mp4")
     // Only the hosted page advertises a share image. The offline build
     // remains self-contained and needs no connection to the live site.
     let image="https://second-light.britonbaker.chatgpt.site/poster.jpg"
