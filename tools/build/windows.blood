@@ -1,0 +1,89 @@
+namespace maker
+
+// The native host calls the same player directly. Only WebAssembly needs
+// the export attributes. Keep the actual functions shared between targets.
+priv const WINDOWS_UNITS:[str;23]=[
+    "audio","banks","control","cues","district","eyes","feature","feature_sound",
+    "hide","light_track","render","score","sculpt","shot","soles","stage",
+    "tabletop","trace","unpack","visible","weather","web","wide"
+]
+priv fn nativeSources() needs {std.sys.Fs} fails {std.sys.IoError} {
+    let dir="out/win/code"
+    stage("game/windows",dir)?
+    putCopy("game/engine/package.lock","$dir/package.lock")?
+    for unit in WINDOWS_UNITS {
+        let code=source("game/engine/$unit.blood")?
+        let data:Vec<u8>=Vec.new()
+        for line in code.split("\n") {
+            if !line.starts_with("@export(") {data.push_bytes(std.bytes.of_str(line));data.push(10)}
+        }
+        std.sys.Fs.write_atomic("$dir/$unit.blood",data)?
+    }
+}
+priv fn installed(base:str,file:str)->str needs {std.sys.Fs} fails {std.sys.IoError} {
+    let paths:Vec<str>=Vec.new()
+    for entry in std.sys.Fs.list(base)? {
+        let path="$base/${entry.name}"
+        if std.sys.Fs.exists("$path/$file")? {paths.push(path)}
+    }
+    if paths.len()==0 {fail std.sys.io(.Invalid,"cannot find $file in $base")}
+    paths.sort_by_key(|p:str| -> str {p.clone()})
+    paths[paths.len()-1].clone()
+}
+priv fn nativeCode(root:str,vc:str,sdk:str) needs {std.sys.Env,std.sys.Process,std.sys.Fs} fails {std.sys.IoError} {
+    nativeSources()?
+    std.sys.Fs.make_dir_all("out/win/ir")?
+    compiler("out/win/code",false,["--frozen","build","projection.main","--release","--emit","ir",
+        "--target","x86_64-pc-windows-msvc","-o","../ir"])?
+    let cc:Vec<str>=Vec.new()
+    for arg in ["--target=x86_64-pc-windows-msvc","-Wno-override-module","-O3","-ffunction-sections","-c"] {
+        cc.push(arg.clone())
+    }
+    let link:Vec<str>=Vec.new()
+    for arg in ["/nologo","/subsystem:windows","/entry:mainCRTStartup","/stack:67108864",
+        "/opt:ref","/opt:icf","/nodefaultlib:libcmt","/manifest:no","/libpath:$vc/lib/x64",
+        "/libpath:$sdk/ucrt/x64","/libpath:$sdk/um/x64","/out:../play/Second Light.exe",
+        "blood0.res","../../player.res","kernel32.lib","synchronization.lib","bcrypt.lib",
+        "ws2_32.lib","legacy_stdio_definitions.lib","msvcrt.lib","ucrt.lib","vcruntime.lib",
+        "winmm.lib","user32.lib","gdi32.lib","shell32.lib","ole32.lib","$root/lib/wgpu_native.dll.lib"] {
+        link.push(arg.clone())
+    }
+    // Only link the shards named in this build, even after incremental builds.
+    let manifest=source("out/win/ir/MANIFEST.txt")?
+    for row in manifest.split("\n") {
+        let fields=row.split(" ")
+        if fields.len()==3 && fields[0].ends_with(".ll") {
+            let file=fields[0]
+            cc.push("./$file")
+            link.push(file.replace(".ll",".o"))
+        }
+    }
+    command("out/win/ir","clang",cc)?
+    command("out/win/ir","lld-link",link)?
+}
+priv fn windows() needs {std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Stdio} fails {std.sys.IoError} {
+    let root=std.sys.Env.var_non_empty("SL_BGPU_ROOT") ?? ""
+    if !root.starts_with("/") {
+        std.sys.Stdio.write_out("Set SL_BGPU_ROOT to the absolute path of the extracted Windows bgpu-native v0.1.4 archive.\n")?
+        fail std.sys.io(.Invalid,"SL_BGPU_ROOT")
+    }
+    let dll=std.sys.Fs.read("$root/lib/wgpu_native.dll")?
+    if std.enc.hex_32(std.crypto.sha256(dll))!="826ad67722f0689c515eaac834dfb0be6d74435282d9c9518120ee62b094b5fc" {
+        fail std.sys.io(.Invalid,"unexpected bgpu-native DLL")
+    }
+    let base="/mnt/c/Program Files (x86)"
+    let tools=std.sys.Env.var_non_empty("SL_MSVC_ROOT") ?? "$base/Microsoft Visual Studio/2022/BuildTools/VC/Tools/MSVC"
+    let kits=std.sys.Env.var_non_empty("SL_SDK_ROOT") ?? "$base/Windows Kits/10/Lib"
+    let vc=installed(tools,"lib/x64/msvcrt.lib")?
+    let sdk=installed(kits,"um/x64/kernel32.lib")?
+    let play="out/win/play"
+    std.sys.Fs.make_dir_all(play)?
+    sceneTools()?
+    command(".","./out/webship",["scene"])?
+    command("out","./shade",["--resources"])?
+    nativeCode(root,vc,sdk)?
+    std.sys.Fs.write_atomic("$play/wgpu_native.dll",dll)?
+    for file in ["LICENSE","THIRD-PARTY-NOTICES.md"] {putCopy("$root/$file","$play/$file")?}
+    putCopy("game/windows/PLAY.txt","$play/PLAY.txt")?
+    std.sys.Stdio.write_out("Built $play/Second Light.exe\n")?
+}

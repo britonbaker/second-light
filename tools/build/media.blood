@@ -1,0 +1,38 @@
+namespace maker
+
+// Keep the two pre-rendered fallbacks in the existing Pages deployment.
+// A normal clone already has both objects. Source ZIPs and shallow clones
+// can retrieve the identical bytes from the public, pinned commit.
+priv const FILM_REV:str="583bd77840614ffbe6d7254e38f22e401ff2c59f"
+
+priv fn published(name:str,expected:str) needs {std.sys.Process,std.sys.Fs,std.sys.Stdio} fails {std.sys.IoError} {
+    let path="assets/$name"
+    if std.sys.Fs.exists(path)? {return}
+    let ref="$FILM_REV:$name"
+    let url="https://raw.githubusercontent.com/britonbaker/second-light/$FILM_REV/$name"
+    for local in [true,false] {
+        if local && !std.sys.Fs.exists(".git")? {continue}
+        let cmd=std.sys.command(if local {"git"} else {"curl"})
+        if local {
+            std.sys.arg(mut cmd,"cat-file");std.sys.arg(mut cmd,"blob");std.sys.arg(mut cmd,ref)
+        } else {
+            std.sys.Stdio.write_out("Fetching the published $name from GitHub\n")?
+            for arg in ["-fsSL","--max-time","120",url.clone()] {std.sys.arg(mut cmd,arg)}
+        }
+        let result=std.sys.run_bytes(cmd,32*1024*1024)?
+        if result.status is .Code {code:0} {
+            if result.truncated || std.enc.hex_32(std.crypto.sha256(result.stdout))!=expected {
+                fail std.sys.io(.Invalid,"checksum mismatch for $name")
+            }
+            std.sys.Fs.write_atomic(path,result.stdout)?
+            return
+        }
+    }
+    std.sys.Stdio.write_out("Could not read $name. Copy the two films from the Web ZIP into assets/ and retry.\n")?
+    fail std.sys.io(.Invalid,path)
+}
+priv fn media() needs {std.sys.Process,std.sys.Fs,std.sys.Stdio} fails {std.sys.IoError} {
+    if !std.sys.Fs.exists("assets/poster.jpg")? {putCopy("docs/poster.jpg","assets/poster.jpg")?}
+    published("film.mp4","8e97bc2ef0f971e0ff1f25cf9a8cf29d88dca9da380511eea03afa37e892b17f")?
+    published("portrait.mp4","c729947355b2f84169440450ffc093cc49805e2658cba26736df50005c37da14")?
+}

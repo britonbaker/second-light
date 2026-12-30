@@ -1,7 +1,8 @@
 /out/
 /site/
+/assets/
 /review/
-/make-light
+/qa/
 *.log
 node_modules/
 __pycache__/

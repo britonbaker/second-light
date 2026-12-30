@@ -1,0 +1,22 @@
+Package {
+    name: "second-light-windows"
+    src: "."
+    entry: "projection.main"
+    deps: [Dep { name: "motion", source: .Blood }, Dep {name:"lz4",source:.Blood}]
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: [
+        "AdjustWindowRect","CreateWindowExA","DefWindowProcA","DestroyWindow","DispatchMessageA",
+        "fclose","FindResourceW","fopen","fwrite","GetClientRect",
+        "GetEnvironmentVariableA","GetModuleHandleA","GetStdHandle","GetSystemMetrics","GetWindowRect",
+        "GlobalAlloc","GlobalFree","IsIconic","IsWindow","light_error",
+        "light_map","light_proc","light_ready","LoadCursorA","LoadIconA",
+        "LoadResource","LockResource","memcpy","memset","MessageBoxA",
+        "PeekMessageA","PostMessageA","QueryPerformanceCounter","QueryPerformanceFrequency","RegisterClassExA",
+        "ReleaseCapture","SetCapture","SetProcessDPIAware","SetWindowLongPtrA","SetWindowPos",
+        "SetWindowTextA","ShowWindow","SizeofResource","Sleep","TrackMouseEvent",
+        "waveOutClose","waveOutGetPosition","waveOutOpen","waveOutPause","waveOutPrepareHeader",
+        "waveOutReset","waveOutRestart","waveOutUnprepareHeader","waveOutWrite","WriteFile",
+        "wgpu*"
+    ] }
+}

@@ -1,9 +1,0 @@
-namespace projection
-
-// Absolute seconds shared by the tabletop take and the 48 kHz mix.
-// Cue times mark the detent opening. The next image comes up on release.
-const LIFT_AT:f32=160.0/24.0
-const MAP_AT:f32=8.25
-const SNOW_AT:f32=10.50
-const TILE_AT:f32=13.75
-const NOTICE_AT:f32=14.79

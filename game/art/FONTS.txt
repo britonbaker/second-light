@@ -1,0 +1,13 @@
+SECOND LIGHT   /   TYPE
+
+SL Gauge        Fixed-pitch calibration lettering, 560 units per cell
+SL Foundry      Variable-width slab capitals for the EVERLITE maker's mark
+
+Both faces contain the printable ASCII repertoire, a bullet and a nonbreaking
+space. Lowercase keys use the same capitals. These are original display
+designs drawn with straight edges and quadratic curves in Blood. The type
+used in the game and these two unhinted TrueType files share those outlines.
+
+The player needs no font installation. To preview a font on Windows, open
+its TTF file. The source archive includes the outlines, rasterizer and
+TrueType writer in game/art.

@@ -1,0 +1,82 @@
+namespace webship
+
+// Build a static document as bytes. All paths, titles and labels are from
+// this package. The art and typeface payloads are encoded before inclusion.
+priv const TITLE:str="Second Light"
+priv const LOGO:str="M3 12h21M8 8l14-5M8 16l14 5"
+priv const HELP:str="Move your mouse or drag to aim. Click, tap or press Enter to lock the colored grid, then switch layers. C opens the snow city. R replays the sequence."
+priv const DESCRIPTION:str="Sweep the flashlight across the cubes. Click to lock the colors in place, then explore what else the light can reveal. Made in Blood."
+
+priv fn meta(mut doc:Vec<u8>,name:str,value:str) {
+    appendText(mut doc,"<meta name=\"$name\" content=\"$value\">\n")
+}
+priv fn headTags(mut doc:Vec<u8>,gauge:str,foundry:str) {
+    appendText(mut doc,"<!doctype html>\n<html lang=\"en\" data-unavailable><head>\n<meta charset=\"utf-8\">\n")
+    meta(mut doc,"viewport","width=device-width,initial-scale=1,viewport-fit=cover")
+    appendText(mut doc,"<title>$TITLE</title>\n")
+    meta(mut doc,"description",DESCRIPTION)
+    meta(mut doc,"theme-color",SCREEN)
+    let icon="<svg xmlns='http://www.w3.org/2000/svg' viewBox='-2 -4 32 32'><rect x='-2' y='-4' width='32' height='32' rx='7' fill='$SCREEN'/><path d='$LOGO' stroke='$GOLD' fill='none' stroke-width='2.7' stroke-linecap='round'/></svg>"
+    let image=std.enc.base64_str(std.bytes.of_str(icon),.Standard)
+    appendText(mut doc,"<link rel=\"icon\" href=\"data:image/svg+xml;base64,$image\">\n")
+    appearance(mut doc,gauge,foundry)
+    appendText(mut doc,"</head>\n")
+}
+priv fn stageTags(mut doc:Vec<u8>,poster:str) {
+    let size="width=\"1280\" height=\"720\""
+    appendText(mut doc,"<body><div id=\"screen\"><div id=\"safe\" aria-hidden=\"true\"></div><main id=\"player\" aria-label=\"$TITLE flashlight\" data-state=\"boot\">\n")
+    appendText(mut doc,"<div id=\"stage\"><img id=\"still\" src=\"data:image/jpeg;base64,$poster\" $size alt=\"A flashlight reveals a colorful calibration grid on dark objects.\">\n")
+    appendText(mut doc,"<canvas id=\"picture\" hidden aria-label=\"$HELP\" tabindex=\"0\" $size></canvas>\n")
+    appendText(mut doc,"<video id=\"film\" hidden playsinline preload=\"none\" loop controls aria-label=\"$TITLE, recorded film\"></video></div>\n")
+    for portrait in [false,true] {
+        let name=if portrait {"vertical"} else {"recording"}
+        let url=if portrait {"~TALL~"} else {"~FILM~"}
+        appendText(mut doc,"<a id=\"$name\" class=\"play\" href=\"$url\">Play film</a>\n")
+    }
+    appendText(mut doc,"<div id=\"panel\"><h1><svg viewBox=\"0 0 28 24\" aria-hidden=\"true\"><path d=\"$LOGO\"/></svg>SECOND LIGHT</h1>\n")
+    appendText(mut doc,"<span class=\"meter\"><span id=\"status\" role=\"status\">Loading</span></span>\n")
+    appendText(mut doc,"<button id=\"entry\" type=\"button\" class=\"play\" disabled>Loading…</button><div id=\"hint\"></div></div></main></div>\n")
+}
+priv fn dataTag(mut doc:Vec<u8>,id:str,value:str) {
+    appendText(mut doc,"<script type=\"text/plain\" id=\"$id\">$value</script>\n")
+}
+priv struct PlayerCode {shader:str,finish:str,bridge:str,starter:str,host:str}
+priv fn runtimeTags(mut doc:Vec<u8>,input:PlayerCode) {
+    dataTag(mut doc,"surfaces",input.shader)
+    dataTag(mut doc,"lighting",input.finish)
+    // An anchor's URL stringifier works as a Fetch input. The worker
+    // receives this very same URL through its name. Keep the data inert.
+    appendText(mut doc,"<a id=\"$BRIDGE_ID\" hidden inert tabindex=\"-1\" href=\"data:application/wasm;base64,${input.bridge}\"></a>\n")
+    appendText(mut doc,"<script id=\"binary\" data-module=\"~MODULE~\" data-scene=\"~SCENE~\" data-launch=\"${input.starter}\">${input.host}</script>\n")
+}
+priv fn document(input:PlayerCode)->str needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed} {
+    let bytes:Vec<u8>=Vec.with_capacity(288000)
+    let gauge=encodeFile("assets/SLGauge-Regular.ttf")?
+    let title=encodeFile("assets/SLFoundry-Regular.ttf")?
+    headTags(mut bytes,gauge,title)
+    let still=encodeFile("assets/poster.jpg")?
+    stageTags(mut bytes,still)
+    runtimeTags(mut bytes,input)
+    appendText(mut bytes,"<!--\nSecond Light | https://github.com/britonbaker/second-light\n")
+    let licenseText=read("LICENSE")?
+    appendText(mut bytes,licenseText);bytes.push(10)
+    for file in ["ANOMALY-LICENSE.txt","THREE-LICENSE.txt","WIDE-CREDIT.txt"] {
+        let credit=read("docs/credits/$file")?
+        appendText(mut bytes,credit);bytes.push(10)
+    }
+    appendText(mut bytes,"-->\n</body></html>\n")
+    std.text.from_utf8_lossy(bytes)
+}
+
+test "Cover, movies, instructions and bridge mount are available without live GPU setup" {
+    let bytes:Vec<u8>=Vec.new()
+    headTags(mut bytes,"a","b")
+    stageTags(mut bytes,"c")
+    runtimeTags(mut bytes,PlayerCode{shader:"stage",finish:"finish",bridge:"refs",starter:"starter",host:activate()})
+    let html=std.text.from_utf8_lossy(bytes)
+    for mark in ["id=\"vertical\"","id=\"recording\"","id=\"binary\"","id=\"picture\"","id=\"film\"","id=\"panel\"","id=\"w\"","data-launch=\"starter\"","safe-area-inset-top","max-aspect-ratio:5/6","--hit:40px","--hit:44px"] {
+        assert html.contains(mark)
+    }
+    assert !html.contains("undefined") && !html.contains("<script src=")
+    assert html.contains(activate()) && activate().len()<=66
+}

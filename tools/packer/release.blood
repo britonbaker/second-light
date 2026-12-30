@@ -1,0 +1,80 @@
+namespace webship
+
+// Only named runtime files and audited source folders are eligible.
+// Keep the native runtime isolated from the web and source archives.
+priv fn add(mut a:zip.Archive,path:str,name:str) needs {std.sys.Fs} fails {std.sys.IoError,zip.Error} {
+    let data=std.sys.Fs.read(path)?
+    let packed=std.text.ends_with(path,".mp4") || std.text.ends_with(path,".zip") || std.text.ends_with(path,".jpg")
+    a.put(name,data,if packed {.Stored} else {.Deflated})?
+}
+priv fn folder(mut a:zip.Archive,dir:str) needs {std.sys.Fs} fails {std.sys.IoError,zip.Error} {
+    let files:Vec<str>=Vec.new()
+    for row in std.sys.Fs.list(dir)? {
+        if !(row.kind is .File) || row.hidden {continue}
+        for ext in [".blood",".lock"] {
+            if std.text.ends_with(row.name,ext) {files.push(row.name.clone());break}
+        }
+    }
+    files.sort_by_key(|p:str| -> str {p.clone()})
+    for file in files {add(mut a,"$dir/$file","$dir/$file")?}
+}
+priv fn recordHash(mut out:Vec<u8>,name:str,bytes:[u8]) {
+    let digits=b"0123456789abcdef"
+    for byte in std.crypto.sha256(bytes) {
+        out.push(digits[(byte>>4).to_u64()])
+        out.push(digits[(byte&15).to_u64()])
+    }
+    out.push(32);out.push(32)
+    for i in 0..name.len() {out.push(name.byte(i))}
+    out.push(10)
+}
+priv fn commit(mut sums:Vec<u8>,archive:zip.Archive,name:str) needs {std.sys.Fs} fails {std.sys.IoError,zip.Error} {
+    let bytes=archive.to_bytes()
+    let check=zip.Archive.from_bytes(bytes)?
+    let scratch=zip.DecodeScratch.new()
+    let plain:Vec<u8>=Vec.new()
+    for i in 0..check.entries().len() {
+        let _=check.bytes_at_into(i,zip.Options.default(),mut scratch,mut plain)?
+    }
+    recordHash(mut sums,name,bytes)
+    std.sys.Fs.write_atomic("out/$name",bytes)?
+}
+
+priv fn deliver() needs {std.sys.Fs,std.sys.Stdio} fails {std.sys.IoError,zip.Error} {
+    let sums:Vec<u8>=Vec.new()
+    let pageFiles=zip.Archive.new()
+    for name in ["index.html","light.wasm","scene.bin","film.mp4","portrait.mp4","poster.jpg"] {
+        add(mut pageFiles,"site/$name",name)?
+    }
+    commit(mut sums,pageFiles,"Second Light - Web.zip")?
+    let local=zip.Archive.new()
+    add(mut local,"out/local.html","Second Light.html")?
+    for name in ["film.mp4","portrait.mp4"] {add(mut local,"site/$name",name)?}
+    commit(mut sums,local,"Second Light - Offline.zip")?
+    if std.sys.Fs.exists("out/win/play/Second Light.exe")? {
+        let native=zip.Archive.new()
+        for name in ["Second Light.exe","wgpu_native.dll","PLAY.txt","LICENSE","THIRD-PARTY-NOTICES.md"] {
+            add(mut native,"out/win/play/$name",name)?
+        }
+        for name in ["ANOMALY-LICENSE.txt","THREE-LICENSE.txt","WIDE-CREDIT.txt"] {
+            add(mut native,"docs/credits/$name","Credits/$name")?
+        }
+        add(mut native,"LICENSE","Credits/SECOND-LIGHT-LICENSE.txt")?
+        commit(mut sums,native,"Second Light - Windows.zip")?
+    }
+    let code=zip.Archive.new()
+    for dir in ["game/web","game/engine","game/shaders","game/art","game/windows",
+        "tools/build","tools/packer","tools/film","tools/exposure","tools/cover"] {folder(mut code,dir)?}
+    for path in ["README.md","LICENSE",".gitignore",".gitattributes","package.blood","tools/recording.blood",
+        "game/art/FONTS.txt","game/windows/PLAY.txt","docs/Build.md","docs/Wide.md","docs/poster.jpg",
+        "docs/credits/ANOMALY-LICENSE.txt","docs/credits/THREE-LICENSE.txt","docs/credits/WIDE-CREDIT.txt"] {
+        add(mut code,path,path)?
+    }
+    commit(mut sums,code,"Second Light - Source.zip")?
+    for name in ["Second Light.html","Second Light - The Pickup - Blood.mp4","Wide - Footsteps.wav"] {
+        let f="out/$name"
+        if std.sys.Fs.exists(f)? {recordHash(mut sums,name,std.sys.Fs.read(f)?)}
+    }
+    std.sys.Fs.write_atomic("out/SHA256SUMS.txt",sums)?
+    std.sys.Stdio.write_out("Verified ZIP contents and wrote SHA256SUMS.txt\n")?
+}
