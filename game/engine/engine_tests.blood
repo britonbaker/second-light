@@ -184,3 +184,53 @@ test "Tiny and locked profiles remain independent of high pixel density" {
     assert configure(mut c,1,393.0,4,0,6)==1
     assert c[35]==1080.0 && c[36]==4.0 && c[37]==2048.0 && c[50]==0.0
 }
+
+test "The last partial vertex tile continues all sixteen XOR streams" {
+    let size=64*257u64
+    // A single literal LZ4 sequence makes the decoder independent of the packer.
+    let encoded:Vec<u8>=Vec.with_capacity(size+100)
+    encoded.push(240)
+    for j in 0..((size-15)/255) {encoded.push(255)}
+    encoded.push(((size-15)%255).to_u8())
+    for c in 0..16u64 {
+        for i in 0..257u64 {
+            let seed=if i==0 {0xffa00000u32+c.to_u32()} else {0u32}
+            encoded.push_u32_le(if i==256 {0x10001u32} else {seed})
+        }
+    }
+    let scratch:Vec<u8>=Vec.filled(size,0)
+    let dst:Vec<u8>=Vec.filled(size,0)
+    assert unpackBlock(encoded,mut dst,mut scratch,0)==size.to_u32()
+    for c in 0..16u64 {
+        assert readWord(dst,255*64+c*4)==0xffa00000+c
+        assert readWord(dst,256*64+c*4)==((0xffa00000+c)^0x10001)
+    }
+}
+
+test "Print masks must consume exactly their residuals" {
+    let b:[u8;292]=[0;292]
+    let dst:[u8;512]=[111;512]
+    b[7]=8;b[256]=1;b[287]=128;b[288]=7;b[289]=7;b[290]=2;b[291]=4
+    assert restoreInk(b,mut dst)
+    assert dst[0]==7 && dst[1]==10 && dst[510]==7 && dst[511]==12
+    for i in 2..510u64 {assert dst[i]==0}
+    b[287]=0
+    assert !restoreInk(b,mut dst)
+    b[287]=129
+    assert !restoreInk(b,mut dst)
+    b[287]=128;b[291]=250
+    assert !restoreInk(b,mut dst)
+    assert !restoreInk(b[..287],mut dst)
+}
+
+test "Interleaving includes a short group and channel wraparound" {
+    let scratch:[u8;28]=[0;28]
+    let dst:[u8;28]=[0;28]
+    let p:[u8;30]=[0;30]
+    p[0]=240;p[1]=13
+    for i in 0..28u64 {p[2+i]=i.to_u8()}
+    assert unpackBlock(p,mut dst,mut scratch,11)==28
+    for i in 0..28u64 {assert dst[i]==(i/4+7*(i%4)).to_u8()}
+    assert unpackBlock([128,5,4,253,4,17,254,90,0],mut dst[..8],mut scratch,8)==8
+    assert dst[4]==4 && dst[5]==1 && dst[6]==15 && dst[7]==90
+}

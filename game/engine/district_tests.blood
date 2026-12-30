@@ -87,3 +87,23 @@ test "C holds the illuminated hotel, passing cars loop offstage and a click stil
     for _ in 0..30u64 {let _=step(mut state,mut pose,mut g,0,0.0,0.0,0.016667,900.0)}
     assert g[60]==4.0 && state[22]<9.0
 }
+
+test "A ground patch lit only by the slide survives the tabletop cull" {
+    let g:[f32;416]=[0.0;416]
+    g[15]=1.0;g[51]= -1.0;g[53]=2.0;g[57]=1.0;g[59]=0.96
+    g[392]=5.0;g[393]=1.25;g[394]=5.0;g[397]= -1.0;g[399]=0.924
+    for power in [0u32,1u32] {
+        let s:[u32;176]=[0;176]
+        g[395]=power.to_f32()
+        snowRanges(mut s,g)
+        let tile=5*40*40*6+((12*14+12)*16*16*6)
+        let found=false;let drawn=0u32
+        for j in 0..s[50].to_u64() {
+            let start=s[51+2*j];let count=s[52+2*j]
+            if start<=tile && tile<start+count {found=true}
+            drawn+=count
+        }
+        assert found==(power==1)
+        assert drawn<196*16*16*6
+    }
+}

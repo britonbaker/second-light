@@ -65,18 +65,66 @@ priv fn encodeBlock(b:[u8])->Vec<u8> {
     out
 }
 
+// The two-channel print is mostly empty. Keep one bit per texel,
+// then only the occupied samples. Channels are correlated, so record
+// the minimum second channel at each first value and its exact residual.
+// If this representation would not save space, keep the full RG pairs.
+priv fn inkPlanes(src:[u8])->Vec<u8> {
+    let pixels=src.len()/2
+    let base=256+pixels/8
+    let count=0u64
+    let low:[u8;256]=[255;256]
+    for i in 0..pixels {
+        let r=src[i*2].to_u64();let g=src[i*2+1]
+        if r!=0 || g!=0 {
+            count+=1
+            low[r]=std.num.min(low[r],g)
+        }
+    }
+    if pixels%8!=0 || base+2*count>=src.len() {
+        let raw:Vec<u8>=Vec.with_capacity(src.len())
+        raw.push_bytes(src)
+        return raw
+    }
+    let out:Vec<u8>=Vec.filled(base+2*count,0)
+    for j in 0..256u64 {out[j]=low[j]}
+    let at=base
+    for i in 0..pixels {
+        let r=src[i*2];let g=src[i*2+1]
+        if r==0 && g==0 {continue}
+        let mask=256+i/8
+        out[mask]=out[mask] | (1u8<<(i%8).to_u8())
+        out[at]=r;out[at+count]=g-low[r.to_u64()]
+        at+=1
+    }
+    out
+}
+
 @overflow(wrap)
 priv fn predict(src:[u8],slot:u64)->Vec<u8> {
+    if slot==10 {return inkPlanes(src)}
     let out:Vec<u8>=Vec.filled(src.len(),0)
-    if slot==0 || slot==11 {
-        let stride=if slot==0 {64u64} else {4u64}
+    if slot==0 {
+        // Word-aligned streams preserve float bits and allow four-byte
+        // reconstruction in the browser. The previous value spans tiles.
+        let count=src.len()/64
+        for c in 0..16u64 {
+            let last=0u32
+            for j in 0..count {
+                let v=std.bytes.load_u32_le(src,j*64+c*4)
+                out.put_u32_le((c*count+j)*4,v^last)
+                last=v
+            }
+        }
+    } else if slot==8 || slot==11 {
+        let stride=4u64
         let count=src.len()/stride
         for c in 0..stride {
             let last=0u8
             for j in 0..count {
                 let v=src[j*stride+c]
                 out[c*count+j]=v-last
-                if slot==0 {last=v}
+                if slot==8 && c!=0 {last=v}
             }
         }
     } else if slot==1 {
@@ -92,13 +140,13 @@ priv fn predict(src:[u8],slot:u64)->Vec<u8> {
     out
 }
 
-// SL03 keeps the original twelve block descriptors and explicit bounds.
+// SL07 keeps the original twelve block descriptors and explicit bounds.
 // A malformed source is rejected before creating a release file.
 priv fn makeScene(src:[u8])->Vec<u8> fails {lz4.Error} {
     if src.len()<256 || std.bytes.load_u32_le(src,0)!=0x534c3032 || std.bytes.load_u32_le(src,20)!=12 {return []}
     let out:Vec<u8>=Vec.with_capacity(3000000)
     out.push_bytes(src[..256])
-    out.put_u32_le(0,0x534c3033)
+    out.put_u32_le(0,0x534c3037)
     for i in 0..12u64 {
         let p=32+i*16
         let start=std.bytes.load_u32_le(src,p).to_u64()
@@ -110,9 +158,9 @@ priv fn makeScene(src:[u8])->Vec<u8> fails {lz4.Error} {
         if plain.len()!=n || (i==0 && n%64!=0) || n%4!=0 {return []}
         let filtered=predict(plain,i)
         let compressed=encodeBlock(filtered)
-        let verify=lz4.decompress_block(compressed,n)?
-        if verify.len()!=n {return []}
-        for k in 0..n {if verify[k]!=filtered[k] {return []}}
+        let verify=lz4.decompress_block(compressed,filtered.len())?
+        if verify.len()!=filtered.len() {return []}
+        for k in 0..filtered.len() {if verify[k]!=filtered[k] {return []}}
         let pos=out.len().to_u32()
         out.put_u32_le(p,pos)
         out.push_u32_le(compressed.len().to_u32())
@@ -124,7 +172,6 @@ priv fn scene() -> u8 needs {std.sys.Fs,std.sys.Stdio} fails {std.sys.IoError} {
     let src=std.sys.Fs.read("assets/stage.lz4")?
     let data=try {makeScene(src)?} catch {err=>{std.sys.Stdio.write_out("Invalid source block $err\n")?;return 61}}
     if data.len()<256 {return 62}
-    data.put_u32_le(0,0x534c3036)
     std.sys.Fs.write_atomic("site/scene.bin",data)?
     std.sys.Stdio.write_out("Verified 12 scene blocks without an external mesh, ${data.len()} bytes\n")?
     0

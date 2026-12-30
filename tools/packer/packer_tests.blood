@@ -17,3 +17,25 @@ test "Short source archives cannot be packaged" {
     let .Ok(src)=try makeScene(b"SL03") else {assert false;return}
     assert src.len()==0
 }
+
+test "Sparse ink keeps both channels, including a zero first channel" {
+    let p:[u8;512]=[0;512]
+    p[0]=7;p[1]=12;p[14]=7;p[15]=10;p[511]=11
+    let q=predict(p,10)
+    assert q.len()==294 && q[256]==129 && q[287]==128
+    assert q[7]==10 && q[0]==11
+    assert q[288]==7 && q[289]==7 && q[290]==0
+    assert q[291]==2 && q[292]==0 && q[293]==0
+    let flat:[u8;512]=[29;512]
+    let raw=predict(flat,10)
+    assert raw.len()==512 && raw[511]==29
+}
+
+test "Word lanes are XOR predicted across vertices and RGB deltas wrap" {
+    let p:[u8;128]=[0;128]
+    p[3]=193;p[67]=5;p[68]=9
+    let q=predict(p,0)
+    assert q[3]==193 && q[7]==196 && q[8]==0 && q[12]==9
+    let a=predict([5,253,17,90,4,1,15,90],8)
+    assert a[0]==5 && a[1]==4 && a[2]==253 && a[3]==4 && a[5]==254 && a[7]==0
+}

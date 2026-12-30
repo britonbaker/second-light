@@ -1,6 +1,6 @@
 namespace projection
 
-// SL06 stores independently compressed buffers. The upload descriptors are
+// SL07 stores independently compressed buffers. The upload descriptors are
 // validated before the host sizes any allocations or talks to WebGPU.
 @inline priv fn readWord(b:[u8],i:u64)->u64 {
     std.bytes.load_u32_le(b,i).to_u64()
@@ -11,7 +11,7 @@ pub fn manifestApi(src:[u8],mut info:[u32])->u32 {
 }
 priv fn manifest(src:[u8],mut info:[u32])->u32 {
     if src.len()<256 || src.len()>16777216 || info.len()<112 {return 0}
-    if readWord(src,0)!=0x534c3036 || readWord(src,20)!=12 {return 0}
+    if readWord(src,0)!=0x534c3037 || readWord(src,20)!=12 {return 0}
     let common=readWord(src,4)
     let casters=readWord(src,8)
     let city=readWord(src,12)
@@ -41,7 +41,7 @@ priv fn manifest(src:[u8],mut info:[u32])->u32 {
         info[k+6]=if i>=2 && i<8 {(i-2).to_u32()} else {0}
         info[k+7]=if i<2 {0} else if i==10 {2} else if i==11 {3} else {1}
         cap=std.num.max(cap,n)
-        if i<=1 || i==11 {work=std.num.max(work,n)}
+        if i<=1 || i==8 || i==10 || i==11 {work=std.num.max(work,n)}
         pos+=4+encoded
     }
     // No appended asset or trailing data. Reserve the space needed by
@@ -60,6 +60,44 @@ priv fn manifest(src:[u8],mut info:[u32])->u32 {
     n==dst.len()
 }
 
+// A full-length print is raw RG. Sparse prints have a 256-byte
+// predictor, a bit mask and two equal-length planes. Reject an invalid
+// mask or residual before it can read past either plane.
+priv fn restoreInk(plain:[u8],mut dst:[u8])->bool {
+    let n=dst.len()
+    if plain.len()==n {
+        let _=std.slice.copy_bytes(mut dst,plain)
+        return true
+    }
+    let base=256+n/16
+    if n%16!=0 || plain.len()<base || plain.len()>n || (plain.len()-base)%2!=0 {return false}
+    let count=(plain.len()-base)/2
+    let at=base
+    for group in 0..(n/16) {
+        let mask=plain[256+group]
+        let j=group*16
+        if mask==0 {
+            std.bytes.store_u64_le_slice(mut dst,j,0)
+            std.bytes.store_u64_le_slice(mut dst,j+8,0)
+            continue
+        }
+        for bit in 0..8u64 {
+            let k=j+bit*2
+            if (mask & (1u8<<bit.to_u8()))==0 {
+                dst[k]=0;dst[k+1]=0
+            } else {
+                if at>=base+count {return false}
+                let r=plain[at]
+                let g=plain[r.to_u64()].to_u32()+plain[at+count].to_u32()
+                if g>255 {return false}
+                dst[k]=r;dst[k+1]=g.to_u8()
+                at+=1
+            }
+        }
+    }
+    at==base+count
+}
+
 // Reconstruct the original byte patterns, including IEEE float bit patterns.
 // Each stream wraps by design. No vertex or texture quantization is applied.
 @export("projection_unpack")
@@ -70,33 +108,84 @@ pub fn unpackBlockApi(src:[u8],mut dst:[u8],mut scratch:[u8],slot:u32)->u32 {
 priv fn unpackBlock(src:[u8],mut dst:[u8],mut scratch:[u8],slot:u32)->u32 {
     let n=dst.len()
     if slot>=12 || n==0 || n>16777216 || src.len()==0 {return 0}
-    if slot>1 && slot!=11 {
+    if slot==10 {
+        if n>scratch.len() || n%2!=0 {return 0}
+        let .Ok(amount)=try lz4.decompress_block_slice_at(src,mut scratch[..n],0) else {return 0}
+        if !restoreInk(scratch[..amount],mut dst) {return 0}
+    } else if slot>1 && slot!=8 && slot!=11 {
         if !block(src,mut dst) {return 0}
     } else {
         if n>scratch.len() || n%4!=0 || (slot==0 && n%64!=0) {return 0}
         if !block(src,mut scratch[..n]) {return 0}
         if slot==0 {
+            // Restore four word streams at a time. Cache-sized tiles keep
+            // the output rows hot across all 16 attributes, including the
+            // short final tile. XOR works on the original float bits.
             let count=n/64
-            for c in 0..64u64 {
-                let accum=0u8
-                for v in 0..count {
-                    accum+=scratch[c*count+v]
-                    dst[v*64+c]=accum
+            let sums:[u32;16]=[0;16]
+            let start=0u64
+            while start<count {
+                let stop=std.num.min(start+256,count)
+                for k in 0..4u64 {
+                    let c=k*4
+                    let x=sums[c];let y=sums[c+1]
+                    let z=sums[c+2];let w=sums[c+3]
+                    for v in start..stop {
+                        let p=(c*count+v)*4
+                        x^=std.bytes.load_u32_le(scratch,p)
+                        y^=std.bytes.load_u32_le(scratch,p+4*count)
+                        z^=std.bytes.load_u32_le(scratch,p+8*count)
+                        w^=std.bytes.load_u32_le(scratch,p+12*count)
+                        let j=v*64+c*4
+                        std.bytes.store_u32_le_slice(mut dst,j,x)
+                        std.bytes.store_u32_le_slice(mut dst,j+4,y)
+                        std.bytes.store_u32_le_slice(mut dst,j+8,z)
+                        std.bytes.store_u32_le_slice(mut dst,j+12,w)
+                    }
+                    sums[c]=x;sums[c+1]=y;sums[c+2]=z;sums[c+3]=w
                 }
+                start=stop
             }
         } else if slot==1 {
             let last=0u32
             for i in 0..(n/4) {
                 let j=i*4
                 last+=std.bytes.load_u32_le(scratch,j)
-                dst[j]=(last&255).to_u8()
-                dst[j+1]=((last>>8)&255).to_u8()
-                dst[j+2]=((last>>16)&255).to_u8()
-                dst[j+3]=(last>>24).to_u8()
+                std.bytes.store_u32_le_slice(mut dst,j,last)
+            }
+        } else if slot==8 {
+            // The sparse red channel is stored directly. Restore the
+            // smooth channels with independent, wrapping byte sums.
+            let step=n/4
+            let g=0u8;let b=0u8;let a=0u8
+            for i in 0..step {
+                g+=scratch[i+step];b+=scratch[i+2*step];a+=scratch[i+3*step]
+                let pixel=scratch[i].to_u32() | (g.to_u32()<<8) | (b.to_u32()<<16) | (a.to_u32()<<24)
+                std.bytes.store_u32_le_slice(mut dst,4*i,pixel)
             }
         } else {
             let step=n/4
-            for i in 0..step {
+            // Transpose four RGBA texels per iteration. Pair the even
+            // and odd samples, then combine RG and BA into little-endian
+            // words. A short final group still uses individual bytes.
+            let pairs=0x00ff00ffu32
+            let end=step-step%4
+            for group in 0..(end/4) {
+                let i=4*group
+                let r=std.bytes.load_u32_le(scratch,i)
+                let g=std.bytes.load_u32_le(scratch,i+step)
+                let b=std.bytes.load_u32_le(scratch,i+2*step)
+                let a=std.bytes.load_u32_le(scratch,i+3*step)
+                let rg0=(r & pairs) | ((g & pairs)<<8)
+                let rg1=((r>>8) & pairs) | (g & 0xff00ff00)
+                let ba0=(b & pairs) | ((a & pairs)<<8)
+                let ba1=((b>>8) & pairs) | (a & 0xff00ff00)
+                std.bytes.store_u32_le_slice(mut dst,4*i,(rg0 & 65535) | (ba0<<16))
+                std.bytes.store_u32_le_slice(mut dst,4*i+4,(rg1 & 65535) | (ba1<<16))
+                std.bytes.store_u32_le_slice(mut dst,4*i+8,(rg0>>16) | (ba0 & 0xffff0000))
+                std.bytes.store_u32_le_slice(mut dst,4*i+12,(rg1>>16) | (ba1 & 0xffff0000))
+            }
+            for i in end..step {
                 dst[4*i]=scratch[i];dst[4*i+1]=scratch[i+step]
                 dst[4*i+2]=scratch[i+step*2];dst[4*i+3]=scratch[i+3*step]
             }
