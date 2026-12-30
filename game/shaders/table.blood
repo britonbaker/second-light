@@ -209,9 +209,12 @@ fn floor_map(p: V3) -> V2 {
 // material sees only RGB irradiance. No projected UV or geometry returns.
 fn bounce_sample(g: Frame, p: V3, h: f32) -> V3 {
     let n: V3 = v3(0.0, 1.0, 0.0)
+    if max_f(abs_f(p.x), abs_f(p.z)) > 6.40 {
+        return splat3(0.0)
+    }
     let lamps: V4 = table_lamps(g, p, n, true)
     let lit: f32 = coverage(lamps) + 0.39 * extra_light(lamps)
-    if lit < 0.001 || max_f(abs_f(p.x), abs_f(p.z)) > 6.40 {
+    if lit < 0.001 {
         return splat3(0.0)
     }
     let lod: f32 = clamp(4.45 + 3.54 * h, 4.45, 7.75)
@@ -390,20 +393,22 @@ fn tabletop_surface(g: Frame, v: Vary) -> V4 {
         let gain: f32 = select(0.65 + 0.65 * hand, 1.74, v.kind == 7u32)
         return join3f(mul3f(metal, gain), depth)
     }
-    let masks: V4 = table_lamps(g, p, n, false)
-    if max_f(abs_f(p.x), abs_f(p.z)) > 6.4 {
-        masks = splat4(0.0)
+    let masks: V4 = splat4(0.0)
+    if max_f(abs_f(p.x), abs_f(p.z)) <= 6.4 {
+        masks = table_lamps(g, p, n, false)
     }
     let m: f32 = coverage(masks)
     if mode == 2.0 && v.kind == 2u32 && m > 0.29 {
         return killed()
     }
-    let ao0: f32 = ao(g, p, n)
     if v.kind >= 10u32 && (m < 0.055 || mode != 2.0) {
         return killed()
     }
+    let ao0: f32 = ao(g, p, n)
     let idle: V3 = splat3(0.0018)
-    if v.kind < 10u32 {
+    // At full coverage the final mix has zero bench weight. The slide
+    // chart and the city facades also add it back outside that mix.
+    if v.kind < 10u32 && (m < 1.0 || mode == 1.0 || (mode == 2.0 && v.kind == 1u32)) {
         idle = bench_base(g, p, n, v, ao0, m)
     }
     if m < 0.0003 {

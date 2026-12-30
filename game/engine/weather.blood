@@ -14,17 +14,26 @@ fn dice(key:u32)->f32 {
     (x-g[64+k]).abs()<g[84+k] && (z-g[66+k]).abs()<g[86+k]
 }
 
-@inline priv fn insideSpot(p:[f32;3],axis:[f32;3],edge:f32)->bool {
+// With zero radius this is the original point-in-cone test. For a
+// moving flake test its entire sphere against the nearest cone wall.
+// The fixed lamps share a cone. Use the same cutoff for both tests.
+@inline priv fn insideSpot(p:[f32;3],axis:[f32;3],edge:f32,r:f32,sine:f32)->bool {
     let t=dot(p,axis)
-    t>0.0 && t*t>dot(p,p)*edge*edge
+    if r==0.0 {return t>0.0 && t*t>dot(p,p)*edge*edge}
+    if t+r<0.0 {return false}
+    let reach=t*sine+r
+    (dot(p,p)-t*t)*edge*edge<=reach*reach
+}
+@inline priv fn tableSpot(x:f32,y:f32,z:f32,g:[f32],r:f32,sine:f32)->bool {
+    let fixed:f32=(1.0f32-0.919*0.919).sqrt()
+    insideSpot([x-g[52],y-g[53],z-g[54]],[g[56],g[57],g[58]],g[59]-0.006,r,sine)
+    || insideSpot([x+3.62878,y-2.94145,z+2.1332],[0.269293,-0.871112,-0.410665],0.919,r,fixed)
+    || insideSpot([x+0.504945,y-1.92669,z-3.96827],[0.663689,-0.603602,-0.441794],0.919,r,fixed)
 }
 @inline fn beamEnergy(x:f32,y:f32,z:f32,g:[f32])->f32 {
-    // Reject flakes outside all three cones before testing roofs and
-    // writing vertices. The fragment handles the exact feather and shadows.
+    // The fragment handles the exact feather and shadows.
     if g[51]<0.0 {
-        if insideSpot([x-g[52],y-g[53],z-g[54]],[g[56],g[57],g[58]],g[59]-0.006) {return g[55]}
-        if insideSpot([x+3.62878,y-2.94145,z+2.1332],[0.269293,-0.871112,-0.410665],0.919) {return g[55]}
-        if insideSpot([x+0.504945,y-1.92669,z-3.96827],[0.663689,-0.603602,-0.441794],0.919) {return g[55]}
+        if tableSpot(x,y,z,g,0.0,0.0) {return g[55]}
         return 0.0
     }
     let dx=x-g[52];let dy=y-g[53];let dz=z-g[54]
@@ -97,7 +106,9 @@ fn rangeWeather(mut dst:[f32], g:[f32], lo:u32, hi:u32, records:[f32]) -> u64 {
     let wave:f32=(g[61]*2.0-0.3).sin()
     let gust:f32=0.08*wave+0.04*(g[61]*3.0).sin()
     let k:u64=0
-    let sine=(1.0-g[59]*g[59]).sqrt()
+    let table=g[51]<0.0
+    let edge=if table {g[59]-0.006} else {g[59]}
+    let sine=(1.0-edge*edge).sqrt()
     for i in lo..hi {
         let seed:u32=i*37+724
         let index=i.to_u64()*16
@@ -116,7 +127,13 @@ fn rangeWeather(mut dst:[f32], g:[f32], lo:u32, hi:u32, records:[f32]) -> u64 {
         let sail=if rain {0.0} else {records[entry+2]}
         let dx:f32=if rain {0.195} else {0.34*sail}
         let dz:f32=if rain {0.055} else {0.119*sail}
-        if g[51]>=0.0 && !rain && beyondCone(ax-y*dx+sail*gust,y,az-y*dz-0.37*sail*gust,0.155*sail,sine,g) {continue}
+        if !rain {
+            let cx=ax-y*dx+sail*gust
+            let cz=az-y*dz-0.37*sail*gust
+            if table {
+                if !tableSpot(cx,y,cz,g,0.155*sail,sine) {continue}
+            } else if beyondCone(cx,y,cz,0.155*sail,sine,g) {continue}
+        }
         let spin=if rain {0.0} else {records[entry+3]}
         // Two scales of common wind plus a local tumbling oscillation.
         let twist:f32=6.2831853*(lane+f*spin)
@@ -135,6 +152,14 @@ fn rangeWeather(mut dst:[f32], g:[f32], lo:u32, hi:u32, records:[f32]) -> u64 {
             let hitX:f32=ax-h*dx
             let hitZ:f32=az-h*dz
             if !rain {
+                // Bound the entire roof crossing before rebuilding the eddy.
+                // Wind contributes at most 0.194; the two oscillations add
+                // 0.054 on x and 0.057 on z (plus 0.37 of the wind).
+                let rx=0.249*sail;let rz=0.130*sail
+                let ex=(hitX-g[64+4*b]).abs()-g[84+4*b]
+                let ez=(hitZ-g[66+4*b]).abs()-g[86+4*b]
+                if ex>rx || ez>rz {continue}
+                if ex< -rx && ez< -rz {height=h;break}
                 // Rewind the gust and the local eddy to the instant this
                 // particular flake passed the top plane of this building.
                 let u:f32=1.0-h/top

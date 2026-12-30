@@ -1,4 +1,13 @@
 namespace projection
+// Bound the clip-space footprint of a sphere by adding the lengths
+// of the spatial rows for this coordinate and w. Conservative for
+// portrait, landscape, and tiles straddling the near plane.
+@inline priv fn clipScale(g:[f32],i:u64)->f32 {
+    (g[i]*g[i]+g[i+4]*g[i+4]+g[i+8]*g[i+8]).sqrt()
+}
+@inline priv fn clipPoint(g:[f32],i:u64,x:f32,z:f32)->f32 {
+    g[i]*x+g[i+4]*0.035+g[i+8]*z+g[i+12]
+}
 fn snowRanges(mut slots:[u32],data:[f32]) {
     let perTile:u64=16*16*6
     // Match common.cone with the tile sphere added at the far end. The
@@ -8,18 +17,40 @@ fn snowRanges(mut slots:[u32],data:[f32]) {
     let far=if inspection {11.68f32} else {8.08f32}
     let sine=(1.0-cosine*cosine).sqrt()
     let radius:f32=0.67
+    // A 16x16 tile spans 12.8/14 on both ground axes and the
+    // generator bounds its vertical displacement by 0.10.
+    let table=data[51]<0.0
+    let torch=data[59]-0.006
+    let torchSine=(1.0-torch*torch).sqrt()
+    let slide=data[399]-0.004
+    let slideSine=(1.0-slide*slide).sqrt()
+    let wScale=clipScale(data,3)
+    let rx=radius*(clipScale(data,0)+wScale)
+    let ry=radius*(clipScale(data,1)+wScale)
     let y:f32=0.035-data[53]
     let start=5*40*40*6u64
     for row in 0..14u64 {
         let left:u64=14
         let right:u64=0
-        let z:f32=(row.to_f32()+0.5)*(12.8/14.0)-6.4-data[54]
+        let cz:f32=(row.to_f32()+0.5)*(12.8/14.0)-6.4
         for col in 0..14u64 {
-            let x:f32=(col.to_f32()+0.5)*(12.8/14.0)-6.4-data[52]
-            let along=x*data[56]+y*data[57]+z*data[58]
-            let dd=x*x+y*y+z*z
-            let side=radius+std.num.max(0.0,along)*sine
-            if data[51]>=0.0 && (along< -radius || dd>far*far || (dd-along*along)*cosine*cosine>side*side) {continue}
+            let cx:f32=(col.to_f32()+0.5)*(12.8/14.0)-6.4
+            let w=clipPoint(data,3,cx,cz)
+            if clipPoint(data,0,cx,cz).abs()>w+rx || clipPoint(data,1,cx,cz).abs()>w+ry {continue}
+            if table {
+                // The ground receives the independent slide as well as
+                // the three lights that illuminate airborne flakes.
+                if !tableSpot(cx,0.035,cz,data,radius,torchSine) {
+                    if data[395]<=0.0 || !insideSpot([cx-data[392],0.035-data[393],cz-data[394]],
+                       [data[396],data[397],data[398]],slide,radius,slideSine) {continue}
+                }
+            } else {
+                let x=cx-data[52];let z=cz-data[54]
+                let along=x*data[56]+y*data[57]+z*data[58]
+                let dd=x*x+y*y+z*z
+                let side=radius+std.num.max(0.0,along)*sine
+                if along< -radius || dd>far*far || (dd-along*along)*cosine*cosine>side*side {continue}
+            }
             if col<left {left=col}
             right=col+1
         }
